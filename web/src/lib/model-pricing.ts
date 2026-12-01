@@ -69,7 +69,10 @@ export function creditsToCny(credits: number) {
 /** 人民币展示：统一按 3 位小数四舍五入后裁掉尾零，如 ¥0.048 / ¥0.08 / ¥0.8 / ¥1.44。 */
 export function formatCny(credits: number) {
     const cny = creditsToCny(credits);
-    return `¥${String(Number(cny.toFixed(3)))}`;
+    if (!Number.isFinite(cny)) return "¥—";
+    // 用字符串裁零，避免 Number() 在大额时输出科学计数法
+    const text = cny.toFixed(3).replace(/\.?0+$/, "");
+    return `¥${text || "0"}`;
 }
 
 /** 积分 + 人民币，如「600点 ≈¥0.048」。 */

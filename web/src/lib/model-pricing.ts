@@ -66,12 +66,10 @@ export function creditsToCny(credits: number) {
     return credits / CREDITS_PER_CNY;
 }
 
-/** 人民币展示：<0.1 保留 3 位有效小数，>=0.1 保留 2 位。 */
+/** 人民币展示：统一按 3 位小数四舍五入后裁掉尾零，如 ¥0.048 / ¥0.08 / ¥0.8 / ¥1.44。 */
 export function formatCny(credits: number) {
     const cny = creditsToCny(credits);
-    if (cny < 0.01) return `¥${cny.toFixed(4)}`;
-    if (cny < 0.1) return `¥${cny.toFixed(3)}`;
-    return `¥${cny.toFixed(2)}`;
+    return `¥${String(Number(cny.toFixed(3)))}`;
 }
 
 /** 积分 + 人民币，如「600点 ≈¥0.048」。 */

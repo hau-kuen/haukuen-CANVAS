@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatCny, formatCreditsPrice } from "./model-pricing.ts";
+import { formatCny, formatCreditsPrice, videoCredits } from "./model-pricing.ts";
 
 test("formatCny 按 3 位精度裁掉尾零", () => {
     assert.equal(formatCny(600), "¥0.048");
@@ -14,4 +14,14 @@ test("formatCny 按 3 位精度裁掉尾零", () => {
 test("formatCreditsPrice 拼接积分与人民币", () => {
     assert.equal(formatCreditsPrice(600), "600点 ≈¥0.048");
     assert.equal(formatCreditsPrice(2700), "2700点 ≈¥0.216");
+});
+
+test("videoCredits 按 10 秒基准折算实际时长", () => {
+    assert.equal(videoCredits("wan-3.0", "720p", 10), 5400);
+    assert.equal(videoCredits("wan-3.0", "720p", 5), 2700);
+    assert.equal(videoCredits("wan-3.0", "1080p", 5), 5400);
+    assert.equal(videoCredits("minimax-h3", "768p", 5), 700);
+    assert.equal(videoCredits("wan-3.0", "720p", 0), undefined);
+    assert.equal(videoCredits("gpt-image-2.5", "720p", 5), undefined);
+    assert.equal(videoCredits("no-such-model", "720p", 5), undefined);
 });

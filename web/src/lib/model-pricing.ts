@@ -94,11 +94,17 @@ export function modelPriceLabel(model: string): string {
     return entry.unit && entry.unit !== "次" ? `${base}/${entry.unit}` : base;
 }
 
-/** 视频模型按分辨率给价，用于参数面板或提示。 */
-export function videoResolutionPrice(model: string, resolution: string): number | undefined {
+/** 视频模型按分辨率 + 实际时长给积分（价格表以 10 秒为基准）。 */
+export function videoCredits(model: string, resolution: string, seconds: number): number | undefined {
     const entry = modelPriceEntry(model);
-    if (!entry?.variants) return undefined;
-    return entry.variants[resolution];
+    const per10 = entry?.variants?.[resolution];
+    if (!per10 || !Number.isFinite(seconds) || seconds <= 0) return undefined;
+    return Math.round((per10 * seconds) / 10);
+}
+
+/** 视频模型按分辨率给 10 秒档积分。 */
+export function videoResolutionPrice(model: string, resolution: string): number | undefined {
+    return videoCredits(model, resolution, 10);
 }
 
 /** 该模型是否已有价格数据（没有就不显示标签，避免显示错误价格）。 */

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatCny, formatCreditsPrice, videoCredits } from "./model-pricing.ts";
+import { formatCny, formatCreditsPrice, videoCredits } from "./model-pricing";
 
 test("formatCny 按 3 位精度裁掉尾零", () => {
     assert.equal(formatCny(600), "¥0.048");

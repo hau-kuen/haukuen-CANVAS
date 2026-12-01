@@ -212,13 +212,17 @@ function ModelLabel({ model, label, channelName }: { model: string; label?: stri
     );
 }
 
-/** 大类行右侧的价格提示：该类里最便宜的一档。 */
+/** 大类行右侧的价格提示：该类里最便宜的一档；视频类按分辨率起价，加「起」。 */
 function seriesPriceHint(items: PickerOption[]) {
-    const prices = items
-        .map((item) => ("workflowRef" in item ? 0 : modelPriceEntry(item.model)?.credits || 0))
-        .filter((value) => value > 0);
-    if (!prices.length) return "";
-    return `最低 ${formatCreditsPrice(Math.min(...prices))}`;
+    const entries = items.flatMap((item) => {
+        if ("workflowRef" in item) return [];
+        const entry = modelPriceEntry(item.model);
+        return entry && entry.credits > 0 ? [entry] : [];
+    });
+    if (!entries.length) return "";
+    const lowest = Math.min(...entries.map((entry) => entry.credits));
+    const pricedByResolution = entries.some((entry) => Boolean(entry.variants));
+    return pricedByResolution ? `${formatCreditsPrice(lowest)} 起` : `最低 ${formatCreditsPrice(lowest)}`;
 }
 
 function ModelIcon({ model }: { model: string }) {

@@ -241,11 +241,12 @@ func ListUsers(q model.Query) (model.UserList, error) {
 	for i := range users {
 		users[i].Password = ""
 		normalizeUserDefaults(&users[i])
+		users[i].Permissions = model.ParseUserPermissions(users[i].Role, users[i].Extra)
 	}
 	return model.UserList{Items: users, Total: int(total)}, nil
 }
 
-func SaveUser(user model.User, password string) (model.User, error) {
+func SaveUser(user model.User, password string, permissions ...*model.UserPermissions) (model.User, error) {
 	user.Username = strings.TrimSpace(user.Username)
 	if strings.ContainsAny(user.Username, " \t\r\n") {
 		return user, safeMessageError{message: "用户名不能包含空格"}
@@ -291,10 +292,53 @@ func SaveUser(user model.User, password string) (model.User, error) {
 	if isCreate && user.Password == "" {
 		return user, safeMessageError{message: "密码不能为空"}
 	}
+	if len(permissions) > 0 && permissions[0] != nil {
+		user.Extra = model.EncodeUserPermissions(user.Extra, *permissions[0])
+	}
 	user.UpdatedAt = now()
 	user, err := repository.SaveUser(user)
 	user.Password = ""
+	user.Permissions = model.ParseUserPermissions(user.Role, user.Extra)
 	return user, err
+}
+
+func UpdateUserPermissions(id string, perms model.UserPermissions) (model.User, error) {
+	user, ok, err := repository.GetUserByID(id)
+	if err != nil {
+		return user, err
+	}
+	if !ok {
+		return user, safeMessageError{message: "用户不存在"}
+	}
+	user.Extra = model.EncodeUserPermissions(user.Extra, perms)
+	user.UpdatedAt = now()
+	saved, err := repository.SaveUser(user)
+	saved.Password = ""
+	saved.Permissions = model.ParseUserPermissions(saved.Role, saved.Extra)
+	return saved, err
+}
+
+func UserHasPermission(user model.AuthUser, perm string) bool {
+	if user.Role == model.UserRoleAdmin {
+		return true
+	}
+	if user.Role == model.UserRoleGuest || user.ID == "" {
+		return false
+	}
+	switch perm {
+	case "upload_team_asset":
+		return user.Permissions.CanUploadTeamAsset
+	case "curate_team_asset":
+		return user.Permissions.CanCurateTeamAsset
+	case "delete_team_asset":
+		return user.Permissions.CanDeleteTeamAsset
+	case "use_local_gpu":
+		return user.Permissions.CanUseLocalGPU
+	case "request_external_share":
+		return user.Permissions.CanRequestExternalShare
+	default:
+		return false
+	}
 }
 
 func AdjustUserCredits(id string, credits float64) (model.User, error) {
@@ -322,6 +366,7 @@ func AdjustUserCredits(id string, credits float64) (model.User, error) {
 		})
 	}
 	user.Password = ""
+	user.Permissions = model.ParseUserPermissions(user.Role, user.Extra)
 	return user, err
 }
 
@@ -421,8 +466,11 @@ func DefaultAutoLoginUser() model.AuthUser {
 	return model.AuthUser{ID: "auto-login-admin", Username: config.Cfg.AdminUsername, DisplayName: "管理员", Role: model.UserRoleAdmin}
 }
 
-// AutoLogin 免密登录：去掉登录墙，未登录时自动用默认 admin 签发 token，前端无需携带密码。
+// AutoLogin 免密登录：单机模式下自动用默认 admin 签发 token；团队登录模式（RequireLogin=true）下拒绝免密登录。
 func AutoLogin() (model.AuthSession, error) {
+	if IsLoginRequired() {
+		return model.AuthSession{}, safeMessageError{message: "已开启局域网团队登录模式，请使用独立账号密码登录"}
+	}
 	user, ok, err := repository.GetUserByUsername(config.Cfg.AdminUsername)
 	if err != nil {
 		return model.AuthSession{}, err

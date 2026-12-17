@@ -43,6 +43,7 @@ function LoginContent() {
     const isLoading = useUserStore((state) => state.isLoading);
     const linuxDoEnabled = useConfigStore((state) => state.publicSettings?.auth?.linuxDo?.enabled === true);
     const allowRegister = useConfigStore((state) => state.publicSettings?.auth?.allowRegister !== false);
+    const requireLogin = useConfigStore((state) => state.publicSettings?.auth?.requireLogin === true);
     const [mode, setMode] = useState<"login" | "register">("login");
     const redirect = safeRedirect(searchParams.get("redirect"));
 
@@ -76,9 +77,9 @@ function LoginContent() {
             const action = mode === "register" ? register : login;
             const user = await action({ username: values.username, password: values.password });
             message.success(mode === "register" ? "注册成功" : "登录成功");
-            router.replace(redirect);
+            const target = user.role !== "admin" && redirect.startsWith("/admin") ? "/" : redirect;
+            router.replace(target);
             router.refresh();
-            if (user.role !== "admin") router.replace("/");
         } catch (error) {
             message.error(error instanceof Error ? error.message : "登录失败");
         }
@@ -97,7 +98,13 @@ function LoginContent() {
                         aria-label="无限画布"
                     />
                     <h1 className="text-3xl font-semibold tracking-normal text-stone-950 dark:text-stone-100">账号登录</h1>
-                    <p className="mt-3 text-base leading-7 text-stone-500 dark:text-stone-400">支持账号密码和 Linux.do 登录。</p>
+                    <p className="mt-3 text-base leading-7 text-stone-500 dark:text-stone-400">
+                        {requireLogin
+                            ? "已开启局域网团队登录模式，请使用管理员分配的独立账号登录（各电脑独立保存个人 API 配置）。"
+                            : linuxDoEnabled
+                              ? "支持账号密码和 Linux.do 登录。"
+                              : "请输入账号密码登录。"}
+                    </p>
                 </div>
 
                 <Form<LoginFormValues> layout="vertical" size="large" requiredMark={false} onFinish={submit}>

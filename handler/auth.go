@@ -21,13 +21,19 @@ type registerRequest struct {
 }
 
 type saveUserRequest struct {
-	ID          string           `json:"id"`
-	Username    string           `json:"username"`
-	Password    string           `json:"password"`
-	Email       string           `json:"email"`
-	DisplayName string           `json:"displayName"`
-	Role        model.UserRole   `json:"role"`
-	Status      model.UserStatus `json:"status"`
+	ID          string                 `json:"id"`
+	Username    string                 `json:"username"`
+	Password    string                 `json:"password"`
+	Email       string                 `json:"email"`
+	DisplayName string                 `json:"displayName"`
+	Role        model.UserRole         `json:"role"`
+	Status      model.UserStatus       `json:"status"`
+	Permissions *model.UserPermissions `json:"permissions"`
+}
+
+type teamAuthPolicyRequest struct {
+	RequireLogin  *bool `json:"requireLogin"`
+	AllowRegister *bool `json:"allowRegister"`
 }
 
 type adjustUserCreditsRequest struct {
@@ -125,12 +131,49 @@ func AdminSaveUser(w http.ResponseWriter, r *http.Request) {
 		DisplayName: request.DisplayName,
 		Role:        request.Role,
 		Status:      request.Status,
-	}, request.Password)
+	}, request.Password, request.Permissions)
 	if err != nil {
 		FailError(w, err)
 		return
 	}
 	OK(w, user)
+}
+
+func AdminUpdateUserPermissions(w http.ResponseWriter, r *http.Request, id string) {
+	var perms model.UserPermissions
+	if err := json.NewDecoder(r.Body).Decode(&perms); err != nil {
+		Fail(w, "权限参数格式不正确")
+		return
+	}
+	user, err := service.UpdateUserPermissions(id, perms)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, user)
+}
+
+func AdminTeamAuthPolicy(w http.ResponseWriter, r *http.Request) {
+	policy, err := service.GetTeamAuthPolicy()
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, policy)
+}
+
+func AdminSaveTeamAuthPolicy(w http.ResponseWriter, r *http.Request) {
+	var request teamAuthPolicyRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		Fail(w, "策略参数格式不正确")
+		return
+	}
+	policy, err := service.SaveTeamAuthPolicy(request.RequireLogin, request.AllowRegister)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, policy)
 }
 
 func AdminAdjustUserCredits(w http.ResponseWriter, r *http.Request, id string) {

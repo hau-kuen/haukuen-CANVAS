@@ -24,7 +24,12 @@ func AdminAuth(c *gin.Context) {
 func UserAuth(c *gin.Context) {
 	user, ok := authUser(c)
 	if !ok || user.Role == model.UserRoleGuest {
-		// 去掉登录墙：未登录自动使用默认 admin 账号，无需注册登录。
+		if service.IsLoginRequired() {
+			handler.FailWithStatus(c.Writer, http.StatusUnauthorized, "请先使用独立账号密码登录")
+			c.Abort()
+			return
+		}
+		// 单机免登录模式：未登录请求自动使用默认 admin 账号。
 		user = service.DefaultAutoLoginUser()
 	}
 	c.Request = c.Request.WithContext(service.WithUser(c.Request.Context(), user))

@@ -155,6 +155,7 @@ type PublicStorageConfig struct {
 
 type PublicAuthSetting struct {
 	AllowRegister *bool                    `json:"allowRegister"`
+	RequireLogin  *bool                    `json:"requireLogin"`
 	LinuxDo       PublicLinuxDoAuthSetting `json:"linuxDo"`
 }
 

@@ -4,6 +4,30 @@ export const AUTH_TOKEN_KEY = "infinite-canvas-auth-token-v1";
 
 export type UserRole = "guest" | "user" | "admin";
 
+export type UserPermissions = {
+    canUploadTeamAsset: boolean;
+    canCurateTeamAsset: boolean;
+    canDeleteTeamAsset: boolean;
+    canUseLocalGPU: boolean;
+    canRequestExternalShare: boolean;
+};
+
+export const DEFAULT_USER_PERMISSIONS: UserPermissions = {
+    canUploadTeamAsset: true,
+    canCurateTeamAsset: false,
+    canDeleteTeamAsset: false,
+    canUseLocalGPU: true,
+    canRequestExternalShare: true,
+};
+
+export const ADMIN_USER_PERMISSIONS: UserPermissions = {
+    canUploadTeamAsset: true,
+    canCurateTeamAsset: true,
+    canDeleteTeamAsset: true,
+    canUseLocalGPU: true,
+    canRequestExternalShare: true,
+};
+
 export type AuthUser = {
     id: string;
     username: string;
@@ -11,6 +35,7 @@ export type AuthUser = {
     avatarUrl: string;
     role: UserRole;
     credits: number;
+    permissions?: UserPermissions;
     createdAt: string;
     updatedAt: string;
 };

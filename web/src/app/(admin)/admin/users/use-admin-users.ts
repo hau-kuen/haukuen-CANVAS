@@ -4,7 +4,18 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 
-import { adjustAdminUserCredits, deleteAdminUser, fetchAdminUsers, saveAdminUser, type AdminUser } from "@/services/api/admin";
+import {
+    adjustAdminUserCredits,
+    deleteAdminUser,
+    fetchAdminTeamAuthPolicy,
+    fetchAdminUsers,
+    saveAdminTeamAuthPolicy,
+    saveAdminUser,
+    updateAdminUserPermissions,
+    type AdminUser,
+} from "@/services/api/admin";
+import type { UserPermissions } from "@/services/api/auth";
+import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 const defaultPageSize = 10;
@@ -17,12 +28,46 @@ export function useAdminUsers() {
     const [keyword, setKeyword] = useState("");
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(defaultPageSize);
+    const [updatingPermissionUserId, setUpdatingPermissionUserId] = useState<string | null>(null);
 
     const query = useQuery({
         queryKey: ["admin", "users", token, keyword, page, pageSize],
         queryFn: () => fetchAdminUsers(token, { keyword, page, pageSize }),
         enabled: Boolean(token),
         retry: false,
+    });
+
+    const policyQuery = useQuery({
+        queryKey: ["admin", "team-auth-policy", token],
+        queryFn: () => fetchAdminTeamAuthPolicy(token),
+        enabled: Boolean(token),
+        retry: false,
+    });
+
+    const savePolicyMutation = useMutation({
+        mutationFn: (payload: { requireLogin?: boolean; allowRegister?: boolean }) => saveAdminTeamAuthPolicy(token, payload),
+        onSuccess: async () => {
+            await queryClient.invalidateQueries({ queryKey: ["admin", "team-auth-policy"] });
+            void useConfigStore.getState().loadPublicSettings();
+            message.success("团队登录策略已更新");
+        },
+        onError: (error) => message.error(error instanceof Error ? error.message : "策略保存失败"),
+    });
+
+    const permissionsMutation = useMutation({
+        mutationFn: async ({ id, permissions }: { id: string; permissions: UserPermissions }) => {
+            setUpdatingPermissionUserId(id);
+            try {
+                return await updateAdminUserPermissions(token, id, permissions);
+            } finally {
+                setUpdatingPermissionUserId(null);
+            }
+        },
+        onSuccess: async () => {
+            await queryClient.invalidateQueries({ queryKey: ["admin", "users"] });
+            message.success("成员权限已更新");
+        },
+        onError: (error) => message.error(error instanceof Error ? error.message : "权限更新失败"),
     });
 
     const saveMutation = useMutation({
@@ -77,6 +122,10 @@ export function useAdminUsers() {
         pageSize,
         total: data?.total || 0,
         isLoading: query.isFetching || saveMutation.isPending || deleteMutation.isPending || creditMutation.isPending,
+        teamAuthPolicy: policyQuery.data || null,
+        isLoadingPolicy: policyQuery.isFetching,
+        isSavingPolicy: savePolicyMutation.isPending,
+        updatingPermissionUserId,
         searchUsers: (value = keyword) => updateFilters({ keyword: value }),
         changePage: (value: number) => updateFilters({ page: value }),
         changePageSize: (value: number) => updateFilters({ pageSize: value }),
@@ -85,5 +134,7 @@ export function useAdminUsers() {
         saveUser: (user: Partial<AdminUser> & { password?: string }) => saveMutation.mutateAsync(user),
         adjustCredits: (id: string, credits: number) => creditMutation.mutateAsync({ id, credits }),
         deleteUser: (id: string) => deleteMutation.mutateAsync(id),
+        saveTeamAuthPolicy: (payload: { requireLogin?: boolean; allowRegister?: boolean }) => savePolicyMutation.mutateAsync(payload),
+        updateUserPermissions: (id: string, permissions: UserPermissions) => permissionsMutation.mutateAsync({ id, permissions }),
     };
 }

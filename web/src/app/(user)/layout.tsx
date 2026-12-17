@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 
 import { AppTopNav } from "@/components/layout/app-top-nav";
 import { fetchUserConfig } from "@/services/api/user-config";
+import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 const protectedPrefixes = ["/asset-library"];
@@ -14,8 +15,12 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     const router = useRouter();
     const user = useUserStore((state) => state.user);
     const isReady = useUserStore((state) => state.isReady);
+    const publicSettings = useConfigStore((state) => state.publicSettings);
     const wasLoggedOutRef = useRef(false);
-    const isProtectedPage = protectedPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+    const isPublicRoute = pathname === "/login" || pathname.startsWith("/share/");
+    const requireLogin = publicSettings?.auth?.requireLogin === true;
+    const isProtectedPage = !isPublicRoute && (requireLogin || protectedPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)));
+    const waitingAuthGate = !isPublicRoute && !user && (!isReady || publicSettings === null);
 
     useEffect(() => {
         if (!isReady || !isProtectedPage || user) return;
@@ -53,7 +58,7 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     return (
         <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
             <AppTopNav />
-            <div className="min-h-0 flex-1 overflow-hidden">{isProtectedPage && (!isReady || !user) ? null : children}</div>
+            <div className="min-h-0 flex-1 overflow-hidden">{waitingAuthGate || (isProtectedPage && (!isReady || !user)) ? null : children}</div>
         </div>
     );
 }

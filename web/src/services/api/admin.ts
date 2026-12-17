@@ -4,6 +4,7 @@ import type { WorkflowEntry, WorkflowSummary } from "@/lib/workflow-channel";
 import { apiDelete, apiGet, apiPost, compactApiParams } from "@/services/api/request";
 import type { Prompt, PromptListResponse } from "@/services/api/prompts";
 import type { AgentSkill, AgentSkillFile } from "@/services/api/agent-skills";
+import type { UserPermissions } from "@/services/api/auth";
 
 export type AdminPromptCategory = {
     category: string;
@@ -24,9 +25,16 @@ export type AdminUser = {
     credits: number;
     linuxDoId: string;
     status: "active" | "ban";
+    permissions?: UserPermissions;
     lastLoginAt: string;
     createdAt: string;
     updatedAt: string;
+};
+
+export type TeamAuthPolicy = {
+    requireLogin: boolean;
+    allowRegister: boolean;
+    envForced: boolean;
 };
 
 export type AdminUserListResponse = {
@@ -68,6 +76,18 @@ export async function saveAdminUser(token: string, user: Partial<AdminUser> & { 
 
 export async function adjustAdminUserCredits(token: string, id: string, credits: number) {
     return apiPost<AdminUser>(`/api/admin/users/${encodeURIComponent(id)}/credits`, { credits }, token);
+}
+
+export async function updateAdminUserPermissions(token: string, id: string, permissions: UserPermissions) {
+    return apiPost<AdminUser>(`/api/admin/users/${encodeURIComponent(id)}/permissions`, { permissions }, token);
+}
+
+export async function fetchAdminTeamAuthPolicy(token: string) {
+    return apiGet<TeamAuthPolicy>("/api/admin/team-auth-policy", undefined, token);
+}
+
+export async function saveAdminTeamAuthPolicy(token: string, payload: { requireLogin?: boolean; allowRegister?: boolean }) {
+    return apiPost<TeamAuthPolicy>("/api/admin/team-auth-policy", payload, token);
 }
 
 export async function deleteAdminUser(token: string, id: string) {
@@ -244,6 +264,7 @@ export type AdminPublicSettings = {
     modelChannel: AdminPublicModelChannelSettings;
     auth: {
         allowRegister: boolean;
+        requireLogin?: boolean;
         linuxDo: {
             enabled: boolean;
         };

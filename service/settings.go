@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tigerowo/infinite-canvas/config"
 	"github.com/tigerowo/infinite-canvas/model"
 	"github.com/tigerowo/infinite-canvas/repository"
 )
@@ -214,6 +215,13 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 		enabled := true
 		setting.Auth.AllowRegister = &enabled
 	}
+	if setting.Auth.RequireLogin == nil {
+		required := config.Cfg.RequireLogin
+		setting.Auth.RequireLogin = &required
+	} else if config.Cfg.RequireLogin {
+		required := true
+		setting.Auth.RequireLogin = &required
+	}
 	setting.ModelChannel.AvailableModels = filterEnabledModels(setting.ModelChannel.AvailableModels, enabledChannelModels(channels))
 	workflows := []string{}
 	for _, channel := range channels {
@@ -232,6 +240,58 @@ func normalizePublicSettingWithChannels(setting model.PublicSetting, channels []
 	setting.ModelChannel.DefaultVideoModel = repairDefaultModel(setting.ModelChannel.DefaultVideoModel, setting.ModelChannel.AvailableModels, isVideoModelName)
 	setting.ModelChannel.DefaultModel = repairDefaultModel(setting.ModelChannel.DefaultModel, setting.ModelChannel.AvailableModels, isTextModelName)
 	return setting
+}
+
+// IsLoginRequired 判断当前服务器是否开启强制独立账号密码登录（局域网团队模式）。
+func IsLoginRequired() bool {
+	if config.Cfg.RequireLogin {
+		return true
+	}
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return false
+	}
+	normalized := normalizePublicSetting(settings.Public)
+	return normalized.Auth.RequireLogin != nil && *normalized.Auth.RequireLogin
+}
+
+type TeamAuthPolicy struct {
+	RequireLogin  bool `json:"requireLogin"`
+	AllowRegister bool `json:"allowRegister"`
+	EnvForced     bool `json:"envForced"`
+}
+
+func GetTeamAuthPolicy() (TeamAuthPolicy, error) {
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return TeamAuthPolicy{}, err
+	}
+	normalized := normalizePublicSetting(settings.Public)
+	return TeamAuthPolicy{
+		RequireLogin:  normalized.Auth.RequireLogin != nil && *normalized.Auth.RequireLogin,
+		AllowRegister: normalized.Auth.AllowRegister != nil && *normalized.Auth.AllowRegister,
+		EnvForced:     config.Cfg.RequireLogin,
+	}, nil
+}
+
+func SaveTeamAuthPolicy(requireLogin *bool, allowRegister *bool) (TeamAuthPolicy, error) {
+	settings, err := repository.GetSettings()
+	if err != nil {
+		return TeamAuthPolicy{}, err
+	}
+	settings = normalizeSettings(settings)
+	if requireLogin != nil {
+		v := *requireLogin || config.Cfg.RequireLogin
+		settings.Public.Auth.RequireLogin = &v
+	}
+	if allowRegister != nil {
+		v := *allowRegister
+		settings.Public.Auth.AllowRegister = &v
+	}
+	if _, err := repository.SaveSettings(settings, now()); err != nil {
+		return TeamAuthPolicy{}, err
+	}
+	return GetTeamAuthPolicy()
 }
 
 func ModelCost(modelName string, resolutions ...string) (float64, error) {

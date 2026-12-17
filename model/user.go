@@ -1,5 +1,10 @@
 package model
 
+import (
+	"encoding/json"
+	"strings"
+)
+
 type UserRole string
 
 const (
@@ -15,24 +20,106 @@ const (
 	UserStatusBan    UserStatus = "ban"
 )
 
+// UserPermissions 团队权限操控板细粒度开关（持久化在 User.Extra JSON 的 permissions 键下）。
+type UserPermissions struct {
+	CanUploadTeamAsset      bool `json:"canUploadTeamAsset"`
+	CanCurateTeamAsset      bool `json:"canCurateTeamAsset"`
+	CanDeleteTeamAsset      bool `json:"canDeleteTeamAsset"`
+	CanUseLocalGPU          bool `json:"canUseLocalGpu"`
+	CanRequestExternalShare bool `json:"canRequestExternalShare"`
+}
+
+func DefaultUserPermissions(role UserRole) UserPermissions {
+	if role == UserRoleAdmin {
+		return UserPermissions{
+			CanUploadTeamAsset:      true,
+			CanCurateTeamAsset:      true,
+			CanDeleteTeamAsset:      true,
+			CanUseLocalGPU:          true,
+			CanRequestExternalShare: true,
+		}
+	}
+	return UserPermissions{
+		CanUploadTeamAsset:      true,
+		CanCurateTeamAsset:      false,
+		CanDeleteTeamAsset:      false,
+		CanUseLocalGPU:          true,
+		CanRequestExternalShare: true,
+	}
+}
+
+func ParseUserPermissions(role UserRole, extra string) UserPermissions {
+	if role == UserRoleAdmin {
+		return DefaultUserPermissions(UserRoleAdmin)
+	}
+	defaults := DefaultUserPermissions(role)
+	trimmed := strings.TrimSpace(extra)
+	if trimmed == "" {
+		return defaults
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &root); err != nil {
+		return defaults
+	}
+	rawPerms, ok := root["permissions"]
+	if !ok || len(rawPerms) == 0 {
+		return defaults
+	}
+	var parsed map[string]bool
+	if err := json.Unmarshal(rawPerms, &parsed); err != nil {
+		return defaults
+	}
+	if v, exists := parsed["canUploadTeamAsset"]; exists {
+		defaults.CanUploadTeamAsset = v
+	}
+	if v, exists := parsed["canCurateTeamAsset"]; exists {
+		defaults.CanCurateTeamAsset = v
+	}
+	if v, exists := parsed["canDeleteTeamAsset"]; exists {
+		defaults.CanDeleteTeamAsset = v
+	}
+	if v, exists := parsed["canUseLocalGpu"]; exists {
+		defaults.CanUseLocalGPU = v
+	}
+	if v, exists := parsed["canRequestExternalShare"]; exists {
+		defaults.CanRequestExternalShare = v
+	}
+	return defaults
+}
+
+func EncodeUserPermissions(extra string, perms UserPermissions) string {
+	root := map[string]any{}
+	trimmed := strings.TrimSpace(extra)
+	if trimmed != "" {
+		_ = json.Unmarshal([]byte(trimmed), &root)
+	}
+	root["permissions"] = perms
+	encoded, err := json.Marshal(root)
+	if err != nil {
+		return extra
+	}
+	return string(encoded)
+}
+
 // User 系统用户。
 type User struct {
-	ID          string     `json:"id" gorm:"primaryKey"`
-	Username    string     `json:"username" gorm:"size:64;uniqueIndex"`
-	Password    string     `json:"password,omitempty" gorm:"size:60"`
-	Email       string     `json:"email" gorm:"size:254"`
-	DisplayName string     `json:"displayName" gorm:"size:191"`
-	AvatarURL   string     `json:"avatarUrl"`
-	Role        UserRole   `json:"role" gorm:"size:32"`
-	Credits     float64    `json:"credits" gorm:"type:decimal(20,2)"`
-	GithubID    string     `json:"githubId" gorm:"size:191"`
-	LinuxDoID   string     `json:"linuxDoId" gorm:"index"`
-	WechatID    string     `json:"wechatId" gorm:"size:191"`
-	Status      UserStatus `json:"status" gorm:"size:32"`
-	LastLoginAt string     `json:"lastLoginAt" gorm:"size:64"`
-	Extra       string     `json:"extra" gorm:"type:text"`
-	CreatedAt   string     `json:"createdAt" gorm:"size:64"`
-	UpdatedAt   string     `json:"updatedAt" gorm:"size:64"`
+	ID          string          `json:"id" gorm:"primaryKey"`
+	Username    string          `json:"username" gorm:"size:64;uniqueIndex"`
+	Password    string          `json:"password,omitempty" gorm:"size:60"`
+	Email       string          `json:"email" gorm:"size:254"`
+	DisplayName string          `json:"displayName" gorm:"size:191"`
+	AvatarURL   string          `json:"avatarUrl"`
+	Role        UserRole        `json:"role" gorm:"size:32"`
+	Credits     float64         `json:"credits" gorm:"type:decimal(20,2)"`
+	GithubID    string          `json:"githubId" gorm:"size:191"`
+	LinuxDoID   string          `json:"linuxDoId" gorm:"index"`
+	WechatID    string          `json:"wechatId" gorm:"size:191"`
+	Status      UserStatus      `json:"status" gorm:"size:32"`
+	LastLoginAt string          `json:"lastLoginAt" gorm:"size:64"`
+	Extra       string          `json:"extra" gorm:"type:text"`
+	Permissions UserPermissions `json:"permissions" gorm:"-"`
+	CreatedAt   string          `json:"createdAt" gorm:"size:64"`
+	UpdatedAt   string          `json:"updatedAt" gorm:"size:64"`
 }
 
 // UserList 用户分页结果。
@@ -43,14 +130,15 @@ type UserList struct {
 
 // AuthUser 用户公开信息。
 type AuthUser struct {
-	ID          string   `json:"id"`
-	Username    string   `json:"username"`
-	DisplayName string   `json:"displayName"`
-	AvatarURL   string   `json:"avatarUrl"`
-	Role        UserRole `json:"role"`
-	Credits     float64  `json:"credits"`
-	CreatedAt   string   `json:"createdAt"`
-	UpdatedAt   string   `json:"updatedAt"`
+	ID          string          `json:"id"`
+	Username    string          `json:"username"`
+	DisplayName string          `json:"displayName"`
+	AvatarURL   string          `json:"avatarUrl"`
+	Role        UserRole        `json:"role"`
+	Credits     float64         `json:"credits"`
+	Permissions UserPermissions `json:"permissions"`
+	CreatedAt   string          `json:"createdAt"`
+	UpdatedAt   string          `json:"updatedAt"`
 }
 
 // AuthSession 登录会话信息。
@@ -67,6 +155,7 @@ func PublicUser(user User) AuthUser {
 		AvatarURL:   user.AvatarURL,
 		Role:        user.Role,
 		Credits:     user.Credits,
+		Permissions: ParseUserPermissions(user.Role, user.Extra),
 		CreatedAt:   user.CreatedAt,
 		UpdatedAt:   user.UpdatedAt,
 	}

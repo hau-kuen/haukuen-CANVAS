@@ -615,12 +615,15 @@ export async function parseCanvasAgentJson(content: string, { allowRepair = fals
                 if (typeof name !== "string" || !ACTION_NAME_SET.has(name)) throw new Error("模型返回了不允许的工具");
                 if (args !== undefined && !isRecord(args)) throw new Error(name + " 的 arguments 必须是对象");
                 const supported = canvasAgentToolDefinition(name).function.parameters.properties;
-                const unsupported = misplacedKeys.filter((key) => !Object.prototype.hasOwnProperty.call(supported, key));
-                if (unsupported.length) throw new Error(name + " 不支持参数：" + unsupported.join("、"));
                 const normalizedArgs = { ...(isRecord(args) ? args : {}) };
-                const conflicts = misplacedKeys.filter((key) => Object.prototype.hasOwnProperty.call(normalizedArgs, key));
-                if (conflicts.length) throw new Error(conflicts.join("、") + " 同时出现在 arguments 内外层");
-                misplacedKeys.forEach((key) => { normalizedArgs[key] = item[key]; });
+                for (const key of misplacedKeys) {
+                    const mappedKey = Object.prototype.hasOwnProperty.call(supported, key) ? key : ARG_KEY_ALIASES[key];
+                    if (!mappedKey || !Object.prototype.hasOwnProperty.call(supported, mappedKey)) continue;
+                    if (Object.prototype.hasOwnProperty.call(normalizedArgs, mappedKey) || Object.prototype.hasOwnProperty.call(normalizedArgs, key)) {
+                        throw new Error(mappedKey + " 同时出现在 arguments 内外层");
+                    }
+                    normalizedArgs[mappedKey] = item[key];
+                }
                 args = normalizedArgs;
             }
             return normalizeCanvasAgentAction(name, args, typeof item.id === "string" && item.id ? item.id : nanoid());

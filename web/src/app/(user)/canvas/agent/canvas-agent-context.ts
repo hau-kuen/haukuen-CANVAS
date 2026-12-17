@@ -112,8 +112,8 @@ export function buildCanvasAgentContext(input: BuildCanvasAgentContextInput): Ca
         ? (() => {
             const zoom = Math.max(0.05, input.viewport.k || 1);
             return {
-                x: Math.round(-input.viewport.x / zoom),
-                y: Math.round(-input.viewport.y / zoom),
+                x: Math.round(-input.viewport.x / zoom) || 0,
+                y: Math.round(-input.viewport.y / zoom) || 0,
                 width: Math.round(input.viewportSize.width / zoom),
                 height: Math.round(input.viewportSize.height / zoom),
                 zoom: Number(zoom.toFixed(2)),

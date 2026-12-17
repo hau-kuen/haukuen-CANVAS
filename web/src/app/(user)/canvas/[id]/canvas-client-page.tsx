@@ -3091,7 +3091,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     );
 
     const maskEditImageNode = useCallback(
-        async (node: CanvasNodeData, payload: CanvasImageMaskEditPayload, options?: { title?: string; silent?: boolean }) => {
+        async (node: CanvasNodeData, payload: CanvasImageMaskEditPayload, options?: { title?: string; silent?: boolean; submit?: boolean }) => {
             if (!node.metadata?.content) return null;
             const baseGenerationConfig = buildGenerationConfig(effectiveConfig, node, "image");
             const generationConfig = { ...baseGenerationConfig, model: payload.model || baseGenerationConfig.model, activeChannelId: payload.channelId || baseGenerationConfig.imageChannelId || baseGenerationConfig.activeChannelId, imageChannelId: payload.channelId || baseGenerationConfig.imageChannelId, count: "1", size: node.metadata?.size || "auto" };
@@ -3103,7 +3103,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             const prompt = `${IMAGE_MASK_EDIT_PROMPT_PREFIX}${userPrompt}`;
             const childId = nanoid();
             const connectionId = nanoid();
-            const clientTaskId = `client_image_task_${nanoid()}`;
+            const shouldSubmit = options?.submit !== false;
+            const clientTaskId = shouldSubmit ? `client_image_task_${nanoid()}` : undefined;
             const markedReference = { id: `${node.id}-marked`, name: `image-${node.id}-marked.png`, type: "image/png", dataUrl: payload.markedDataUrl };
             const generationMetadata = buildImageGenerationMetadata("edit", generationConfig, 1, [markedReference]);
             const childNode: CanvasNodeData = {
@@ -3115,19 +3116,13 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 height: node.height,
                 metadata: {
                     prompt,
-                    status: NODE_STATUS_LOADING,
-                    startedAt: Date.now(),
-                    progress: 0,
-                    clientTaskId,
-                    imageTaskId: clientTaskId,
+                    status: shouldSubmit ? NODE_STATUS_LOADING : "idle",
+                    ...(clientTaskId ? { startedAt: Date.now(), progress: 0, clientTaskId, imageTaskId: clientTaskId } : {}),
                     ...(node.metadata?.cropSource ? { cropSource: node.metadata.cropSource } : {}),
                     ...generationMetadata,
                 },
             };
             setMaskEditNodeId(null);
-            const runningRequest = Symbol();
-            runningRequestRef.current = runningRequest;
-            setRunningNodeId(childId);
             setNodes((prev) => {
                 const next = [...prev, childNode];
                 nodesRef.current = next;
@@ -3141,6 +3136,12 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             setSelectedNodeIds(new Set([childId]));
             setSelectedConnectionId(null);
             if (!options?.silent) setDialogNodeId(childId);
+            if (!shouldSubmit || !clientTaskId) {
+                return { ok: true, submitted: false, nodeId: childId, createdNodeIds: [childId], connectionIds: [connectionId], type: CanvasNodeType.Image, status: "idle", message: "局部遮罩编辑节点已创建并保留区域标记，尚未提交生成" } satisfies CanvasAgentToolResult;
+            }
+            const runningRequest = Symbol();
+            runningRequestRef.current = runningRequest;
+            setRunningNodeId(childId);
             try {
                 const task = await submitNodeTask(childId, clientTaskId, (signal, onServerTask) => createCanvasImageTask(generationConfig, prompt, [markedReference], { signal, onServerTask, nodeId: childId, sourceId: projectId, clientTaskId }));
                 if (!isNodeTaskActive(childId, clientTaskId)) return null;
@@ -4595,7 +4596,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         : "";
                     const prompt = editPrefix ? `${editPrefix}${rawPrompt}` : rawPrompt;
 
-                    if (action.name === "edit_image" && editRegion && primaryImageNode?.metadata?.content && resolvedAgentConfig.autoGenerateMedia) {
+                    if (action.name === "edit_image" && editRegion && primaryImageNode?.metadata?.content) {
                         const markedDataUrl = await buildRegionMarkedDataUrl(primaryImageNode.metadata.content, editRegion);
                         const editConfig = buildGenerationConfig(agentEffectiveConfig, primaryImageNode, "image");
                         const result = await maskEditImageNode(primaryImageNode, {
@@ -4606,6 +4607,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         }, {
                             title: stringValue("title") || undefined,
                             silent: true,
+                            submit: resolvedAgentConfig.autoGenerateMedia,
                         });
                         return result || { ok: false, code: "mask_edit_failed", message: "局部遮罩编辑未完成" };
                     }

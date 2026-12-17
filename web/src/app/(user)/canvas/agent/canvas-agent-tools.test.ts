@@ -7,6 +7,7 @@ import {
     canvasAgentActionLabel,
     canvasAgentTurnTools,
     normalizeCanvasAgentAction,
+    parseCanvasAgentJson,
     shouldAllowMediaInEarlyPhase,
 } from "./canvas-agent-tools";
 
@@ -83,6 +84,29 @@ test("normalizeCanvasAgentAction gently coerces snake_case aliases, numeric stri
         edit_mode: "clothing_swap",
     }, "c3");
     assert.equal(swap.arguments.clothingSwap, true);
+});
+
+test("parseCanvasAgentJson also tolerates snake_case misplaced keys and drops harmless extra keys", async () => {
+    const parsed = await parseCanvasAgentJson(JSON.stringify({
+        actions: [
+            {
+                tool: "split_image",
+                node_id: "img-9",
+                rows: "2",
+                columns: "2",
+                unused_hint: "ok",
+            },
+        ],
+        reply: "开始切图",
+    }));
+    assert.equal(parsed.parsed, true);
+    assert.equal(parsed.error, undefined);
+    assert.equal(parsed.actions.length, 1);
+    assert.deepEqual(parsed.actions[0].arguments, {
+        nodeId: "img-9",
+        horizontalLines: [0.5],
+        verticalLines: [0.5],
+    });
 });
 
 test("new canvas image tools normalize cleanly and report Chinese action labels", () => {

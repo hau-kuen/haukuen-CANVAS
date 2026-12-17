@@ -4976,35 +4976,60 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 }
 
                 if (action.name === "inspect_image") {
-                    const nodeId = stringValue("nodeId");
-                    const node = getNode(nodeId);
-                    if (!node) return missingNodeResult(nodeId);
-                    if (!isCanvasImageNodeType(node.type) || !node.metadata?.content) {
-                        return { ok: false, code: "image_reference_required", message: "识图需要已有图片内容的图片节点" };
-                    }
+                    const singleId = stringValue("nodeId");
+                    const targetIds = [...new Set([...(singleId ? [singleId] : []), ...stringValues("nodeIds")])].slice(0, 8);
+                    if (!targetIds.length) return { ok: false, code: "validation", message: "inspect_image 至少需要提供一个图片节点 ID" };
                     const question = stringValue("question");
-                    const cached = node.metadata.visualSummary;
-                    if (cached && args.force !== true && !question) {
-                        return { ok: true, cached: true, nodeId, ...cached };
+                    const force = args.force === true;
+                    const summariesToCache = new Map<string, NonNullable<CanvasNodeMetadata["visualSummary"]>>();
+
+                    const results = await Promise.all(targetIds.map(async (nodeId) => {
+                        const node = getNode(nodeId);
+                        if (!node) return { ok: false, nodeId, code: "node_not_found", message: "找不到节点 " + nodeId };
+                        if (!isCanvasImageNodeType(node.type) || !node.metadata?.content) {
+                            return { ok: false, nodeId, code: "image_reference_required", message: "识图需要已有图片内容的图片节点" };
+                        }
+                        const cached = node.metadata.visualSummary;
+                        if (cached && !force && !question) {
+                            return { ok: true, cached: true, nodeId, ...cached };
+                        }
+                        try {
+                            const inspected = await inspectCanvasImage({
+                                config: { ...agentEffectiveConfig, apiMode: resolvedAgentConfig.textApiMode },
+                                explicitVisionModel: resolvedAgentConfig.visionModel,
+                                explicitVisionChannelId: resolvedAgentConfig.visionChannelId,
+                                imageUrl: node.metadata.content,
+                                storageKey: node.metadata.storageKey,
+                                question: question || undefined,
+                            });
+                            const visualSummary = {
+                                ...inspected,
+                                inspectedAt: new Date().toISOString(),
+                            };
+                            summariesToCache.set(nodeId, visualSummary);
+                            return { ok: true, cached: false, nodeId, ...visualSummary };
+                        } catch (error) {
+                            return { ok: false, nodeId, code: "inspect_failed", message: error instanceof Error ? error.message : "识图失败" };
+                        }
+                    }));
+
+                    if (summariesToCache.size > 0) {
+                        commitNodes(nodesRef.current.map((item) => {
+                            const visualSummary = summariesToCache.get(item.id);
+                            return visualSummary ? { ...item, metadata: { ...item.metadata, visualSummary } } : item;
+                        }));
                     }
-                    const inspected = await inspectCanvasImage({
-                        config: { ...agentEffectiveConfig, apiMode: resolvedAgentConfig.textApiMode },
-                        explicitVisionModel: resolvedAgentConfig.visionModel,
-                        explicitVisionChannelId: resolvedAgentConfig.visionChannelId,
-                        imageUrl: node.metadata.content,
-                        storageKey: node.metadata.storageKey,
-                        question: question || undefined,
-                    });
-                    const visualSummary = {
-                        ...inspected,
-                        inspectedAt: new Date().toISOString(),
+
+                    if (targetIds.length === 1) {
+                        return results[0] as CanvasAgentToolResult;
+                    }
+                    const succeeded = results.filter((item) => item.ok).length;
+                    return {
+                        ok: succeeded > 0,
+                        total: results.length,
+                        succeeded,
+                        items: results,
                     };
-                    commitNodes(nodesRef.current.map((item) => (
-                        item.id === nodeId
-                            ? { ...item, metadata: { ...item.metadata, visualSummary } }
-                            : item
-                    )));
-                    return { ok: true, cached: false, nodeId, ...visualSummary };
                 }
 
                 if (action.name === "search_assets") {

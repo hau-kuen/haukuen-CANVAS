@@ -274,13 +274,13 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
     ),
     defineTool(
         "inspect_image",
-        "使用视觉模型（优先配置的视觉模型或自动发现的 deepseek-flash / Gemini / GPT-4o / Qwen-VL）识别画布图片内容、主体/SKU特征、焦段透视与光影，并将结果缓存到节点元数据。纯文本对话模型在规划提示词或区分产品图与参考图前应先调用。",
+        "使用视觉模型识别画布图片内容、主体/SKU特征、焦段透视与光影，并将结果缓存到节点元数据。多张 SKU 或参考图请优先传 nodeIds 数组一次并行识图（最多 8 张），省步数且更快；单张可传 nodeId。",
         {
             nodeId: STRING,
+            nodeIds: { ...STRING_ARRAY, maxItems: 8, description: "批量并行识图的图片节点 ID 数组（最多 8 张），多张参考图/SKU 图强烈优先用此字段一次看完。" },
             question: { type: "string", description: "可选补充提问，例如核对鞋底碳板开窗、检查竞品 Logo 或分析镜头焦段。" },
             force: { type: "boolean", description: "是否忽略已有视觉缓存重新识图，默认 false。" },
         },
-        ["nodeId"],
     ),
     defineTool(
         "search_assets",
@@ -638,9 +638,13 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
             break;
         }
         case "inspect_image": {
+            const singleId = optionalString(input.nodeId);
+            const batchIds = optionalStringArray(input.nodeIds, "nodeIds") || [];
+            const merged = [...new Set([...(singleId ? [singleId] : []), ...batchIds])].slice(0, 8);
+            if (!merged.length) throw new Error("inspect_image 至少需要提供 nodeId 或 nodeIds");
             const force = optionalBoolean(input.force, "force");
             normalized = {
-                nodeId: requiredString(input.nodeId, "nodeId"),
+                ...(merged.length === 1 ? { nodeId: merged[0] } : { nodeIds: merged }),
                 ...(optionalString(input.question) ? { question: optionalString(input.question) } : {}),
                 ...(force === true ? { force: true } : {}),
             };

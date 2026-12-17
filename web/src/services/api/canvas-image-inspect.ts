@@ -14,17 +14,18 @@ export type CanvasImageInspectionResult = {
     model: string;
 };
 
-const INSPECT_SYSTEM_PROMPT = `你是商业视觉与鞋服广告看图助手。请客观、精准地分析图片内容，方便纯文本策划 Agent 准确理解画布素材并编写高质量提示词。
+const INSPECT_SYSTEM_PROMPT = `你是商业视觉与鞋服广告看图助手。请极度精炼、精准地分析图片内容，方便策划 Agent 快速理解画布素材。
 
-只输出一个严格 JSON 对象，不要附加 Markdown 或多余解释：
+硬性长度约束：每个字段不超过 40 个中文字符，整个 JSON 严格控制在 280 字以内，严禁废话、禁止换行截断。
+只输出一个严格 JSON 对象，不要附加 Markdown 或解释：
 {
   "assetType": "sku_product" | "style_reference" | "base_photo" | "layout_poster" | "other",
-  "summary": "一句高密度中文总结（不超过 60 字，包含主体、视角、核心特征与用途判断）",
-  "subject": "主体/产品/人物的具体外观、材质、配色、Logo位置与数量",
-  "composition": "等效焦段/透视感、机位高度、倾角、景别与人物动作",
-  "lighting": "主光方向、软硬光比、时间段、阴影与胶片颗粒/影调倾向",
-  "palette": "主色、辅色与需要锁定的产品本色",
-  "details": "容易画错或需要清理的关键细节（如鞋底碳板开窗、鞋侧条纹、袜子/衣服杂字、竞品Logo等）"
+  "summary": "一句核心总结（<=45字，含主体、视角与用途）",
+  "subject": "主体外观、材质、配色与Logo位置（<=40字）",
+  "composition": "等效焦段/透视、机位倾角与动态（<=40字）",
+  "lighting": "主光方向、软硬光比与胶片颗粒感（<=40字）",
+  "palette": "主辅色与需锁定的产品本色（<=35字）",
+  "details": "必保细节或需清理的杂字/竞品标（<=40字）"
 }`;
 
 export function isVisionCapableModel(modelName: string) {
@@ -135,13 +136,25 @@ export function parseImageInspectionResult(rawText: string, model: string): Canv
             parsed = null;
         }
     }
-    const str = (key: string) => (typeof parsed?.[key] === "string" ? (parsed[key] as string).trim() : "");
+    const extractTruncatedField = (key: string) => {
+        const match = cleaned.match(new RegExp(`"${key}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`));
+        if (!match) return "";
+        try {
+            return JSON.parse(`"${match[1]}"`).trim();
+        } catch {
+            return match[1].trim();
+        }
+    };
+    const str = (key: string) => {
+        if (typeof parsed?.[key] === "string") return (parsed[key] as string).trim();
+        return extractTruncatedField(key);
+    };
     const rawType = str("assetType");
     const assetType: CanvasImageInspectionResult["assetType"] =
         rawType === "sku_product" || rawType === "style_reference" || rawType === "base_photo" || rawType === "layout_poster"
             ? rawType
             : "other";
-    const summary = str("summary") || trimmed.slice(0, 140) || "已完成图片视觉识别";
+    const summary = str("summary") || (!cleaned.startsWith("{") ? trimmed.slice(0, 140) : "已完成图片视觉识别");
     return {
         summary,
         assetType,

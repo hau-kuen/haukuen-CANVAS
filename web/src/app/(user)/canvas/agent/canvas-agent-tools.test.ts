@@ -403,12 +403,19 @@ test("DeepSeek vision models are recognized and auto-discovered for pure-text ma
     const parsed = parseImageInspectionResult('{"assetType":"sku_product","summary":"白银碳板跑鞋外侧平视图","subject":"白银网面","composition":"平视棚拍","lighting":"柔和棚光","palette":"白银黑","details":"鞋底三孔碳板"}', "deepseek-flash");
     assert.equal(parsed.assetType, "sku_product");
     assert.equal(parsed.model, "deepseek-flash");
+
+    const truncated = parseImageInspectionResult('{"assetType":"sku_product","summary":"白银跑鞋正底视图，展示碳板开窗","subject":"银白发泡中底与橡胶大底', "deepseek-chat");
+    assert.equal(truncated.assetType, "sku_product");
+    assert.equal(truncated.summary, "白银跑鞋正底视图，展示碳板开窗");
 });
 
 test("vision, asset library, and dual-role modelRole tools normalize cleanly", () => {
     const inspect = normalizeCanvasAgentAction("inspect_image", { node_id: "img-1", question: "检查碳板", force: "true" }, "in1");
     assert.deepEqual(inspect.arguments, { nodeId: "img-1", question: "检查碳板", force: true });
     assert.equal(canvasAgentActionLabel(inspect), "正在识图分析画布素材");
+
+    const batchInspect = normalizeCanvasAgentAction("inspect_image", { node_ids: ["img-1", "img-2", "img-3"] }, "in2");
+    assert.deepEqual(batchInspect.arguments, { nodeIds: ["img-1", "img-2", "img-3"] });
 
     const search = normalizeCanvasAgentAction("search_assets", { keyword: "跑鞋", kind: "image", limit: "8" }, "sa1");
     assert.deepEqual(search.arguments, { keyword: "跑鞋", kind: "image", limit: 8 });

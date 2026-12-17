@@ -930,7 +930,7 @@ export function CanvasAssistantPanel({
                         <div className="flex items-center justify-between gap-4">
                             <div className="min-w-0">
                                 <div className="text-sm font-medium">视觉识别与质检模型（看图 / QA / 反推专用）</div>
-                                <div className="mt-0.5 text-xs leading-5 opacity-55">主力用纯文本 DeepSeek 时，可在此指定官方识图模型 deepseek-flash（DeepSeek-V4.1-Flash）或 Gemini / GPT-4o / Qwen-VL，用于 Agent 看图、反推 Skill 与节点 QA；若渠道已配 deepseek-flash 留空也会自动匹配</div>
+                                <div className="mt-0.5 text-xs leading-5 opacity-55">DeepSeek 官方渠道的 deepseek-chat / deepseek-reasoner / deepseek-flash 已支持原生识图；如主力使用纯文本模型，可在此单独指定视觉模型用于看图、反推 Skill 与节点 QA</div>
                             </div>
                             {agentConfig.visionModel ? (
                                 <Button size="small" type="link" onClick={() => onAgentConfigChange({ visionModel: "", visionChannelId: "" })}>恢复默认</Button>

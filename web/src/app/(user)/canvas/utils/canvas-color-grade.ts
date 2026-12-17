@@ -39,6 +39,11 @@ export const COLOR_GRADE_PRESETS: Array<{ id: string; label: string; patch: Part
         patch: { exposure: 4, contrast: 10, saturation: 8, temperature: 18, tint: 6, highlights: -14, shadows: 14, grain: 18 },
     },
     {
+        id: "rich_film_dehaze",
+        label: "浓郁去灰胶片",
+        patch: { exposure: -6, contrast: 22, saturation: 14, temperature: 8, tint: 2, highlights: -16, shadows: -14, grain: 16 },
+    },
+    {
         id: "urban_matte",
         label: "高级灰哑光",
         patch: { exposure: -4, contrast: -8, saturation: -24, temperature: -6, tint: 2, highlights: -18, shadows: 22, grain: 14 },

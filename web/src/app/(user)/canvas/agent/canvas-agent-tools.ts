@@ -237,7 +237,7 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
         "对图片节点应用非破坏性调色参数（曝光/对比/饱和/色温/色调/高光/阴影/颗粒或快捷预设），可选同步 Look 到同系列关联图片节点，或重置调色。",
         {
             nodeId: STRING,
-            preset: { type: "string", enum: ["neutral", "sport_crisp", "warm_editorial", "urban_matte", "neon_pop"], description: "可选快捷影调预设。" },
+            preset: { type: "string", enum: ["neutral", "sport_crisp", "warm_editorial", "rich_film_dehaze", "urban_matte", "neon_pop"], description: "可选快捷影调预设（rich_film_dehaze 专治 Soul 2.0 / Soul ID 原图偏灰）。" },
             exposure: { type: "number", minimum: -100, maximum: 100 },
             contrast: { type: "number", minimum: -100, maximum: 100 },
             saturation: { type: "number", minimum: -100, maximum: 100 },
@@ -582,8 +582,8 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
         }
         case "apply_color_grade": {
             const preset = optionalString(input.preset);
-            if (preset && !["neutral", "sport_crisp", "warm_editorial", "urban_matte", "neon_pop"].includes(preset)) {
-                throw new Error("preset 必须是 neutral、sport_crisp、warm_editorial、urban_matte 或 neon_pop");
+            if (preset && !["neutral", "sport_crisp", "warm_editorial", "rich_film_dehaze", "urban_matte", "neon_pop"].includes(preset)) {
+                throw new Error("preset 必须是 neutral、sport_crisp、warm_editorial、rich_film_dehaze、urban_matte 或 neon_pop");
             }
             const clampGradeNum = (value: unknown, min: number, max: number) => {
                 if (value === undefined || value === null || value === "") return undefined;

@@ -5265,13 +5265,13 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 if (action.name === "generate_image" || action.name === "edit_image" || action.name === "generate_video" || action.name === "generate_audio") {
                     const mode: CanvasNodeGenerationMode = action.name === "generate_video" ? "video" : action.name === "generate_audio" ? "audio" : "image";
                     const targetType = mode === "video" ? CanvasNodeType.Video : mode === "audio" ? CanvasNodeType.Audio : CanvasNodeType.Image;
-                    const sourceNodeIds = Object.prototype.hasOwnProperty.call(args, "sourceNodeIds")
+                    const rawSourceNodeIds = Object.prototype.hasOwnProperty.call(args, "sourceNodeIds")
                         ? stringValues("sourceNodeIds")
                         : messageReferenceNodeIds;
-                    const missingNodeId = validateNodeIds(sourceNodeIds);
+                    const missingNodeId = validateNodeIds(rawSourceNodeIds);
                     if (missingNodeId) return missingNodeResult(missingNodeId);
-                    const sourceNodes = sourceNodeIds.map((nodeId) => getNode(nodeId)!);
-                    const primaryImageNode = sourceNodes.find((node) => isCanvasImageNodeType(node.type) && Boolean(node.metadata?.content));
+                    const rawSourceNodes = rawSourceNodeIds.map((nodeId) => getNode(nodeId)!);
+                    const primaryImageNode = rawSourceNodes.find((node) => isCanvasImageNodeType(node.type) && Boolean(node.metadata?.content));
                     if (action.name === "edit_image" && !primaryImageNode) {
                         return { ok: false, code: "image_reference_required", message: "图片编辑需要至少一个已有内容的图片节点" };
                     }
@@ -5328,6 +5328,19 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         })
                         : { config: baseGenerationConfig, routed: false, reason: undefined };
                     const generationConfig = routedImage.config;
+                    // Soul 2.0 photo_base strictly runs text-to-image; strip image refs so style refs never silently trigger Soul i2i distortion.
+                    const stripSoulPhotoBaseImages = action.name === "generate_image" && modelRole === "photo_base" && isSoulImageModel(generationConfig.model);
+                    const sourceNodeIds = stripSoulPhotoBaseImages
+                        ? rawSourceNodeIds.filter((nodeId) => {
+                            const item = getNode(nodeId);
+                            return Boolean(item && !isCanvasImageNodeType(item.type));
+                        })
+                        : rawSourceNodeIds;
+                    const sourceNodes = sourceNodeIds.map((nodeId) => getNode(nodeId)!);
+                    const strippedSoulRefNotice = stripSoulPhotoBaseImages && sourceNodeIds.length < rawSourceNodeIds.length
+                        ? "已自动剥离参考图，确保 Soul 2.0 底图走纯文生图避免 i2i 畸变"
+                        : "";
+                    const effectiveRoutedReason = [routedImage.reason, strippedSoulRefNotice].filter(Boolean).join("；") || undefined;
                     const agentWorkflowRef = mode === "image"
                         ? (routedImage.routed ? undefined : agentEffectiveConfig.imageWorkflowRef)
                         : mode === "video" ? agentEffectiveConfig.videoWorkflowRef : agentEffectiveConfig.audioWorkflowRef;
@@ -5416,7 +5429,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                             connectionIds: createdConnections.map((connection) => connection.id),
                             type: node.type,
                             actualModel: generationConfig.model,
-                            ...(routedImage.reason ? { routedReason: routedImage.reason } : {}),
+                            ...(effectiveRoutedReason ? { routedReason: effectiveRoutedReason } : {}),
                             status: "idle",
                         };
                     }
@@ -5438,7 +5451,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                             createdNodeIds,
                             connectionIds: createdConnections.map((connection) => connection.id),
                             actualModel: generationConfig.model,
-                            ...(routedImage.reason ? { routedReason: routedImage.reason } : {}),
+                            ...(effectiveRoutedReason ? { routedReason: effectiveRoutedReason } : {}),
                             ...task,
                         };
                     }
@@ -5449,7 +5462,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         createdNodeIds,
                         connectionIds: createdConnections.map((connection) => connection.id),
                         actualModel: generationConfig.model,
-                        ...(routedImage.reason ? { routedReason: routedImage.reason } : {}),
+                        ...(effectiveRoutedReason ? { routedReason: effectiveRoutedReason } : {}),
                         ...task,
                     };
                 }

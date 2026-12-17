@@ -32,6 +32,11 @@ export type CameraControlOptions = {
     aperture: number;
 };
 
+export type CanvasCropSource = {
+    nodeId: string;
+    rect: { x: number; y: number; width: number; height: number };
+};
+
 export type CanvasNodeMetadata = {
     content?: string;
     groupId?: string;
@@ -118,6 +123,7 @@ export type CanvasNodeMetadata = {
     panoramaFinalPrompt?: string;
     panoramaProjection?: "equirectangular";
     directorProject?: unknown;
+    cropSource?: CanvasCropSource;
 };
 
 export type CanvasDirectorPanorama = {

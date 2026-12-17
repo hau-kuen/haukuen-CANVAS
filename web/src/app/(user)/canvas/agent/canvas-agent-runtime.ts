@@ -42,6 +42,7 @@ import {
     isCanvasAgentMediaAction,
     normalizeCanvasAgentAction,
     parseCanvasAgentJson,
+    shouldAllowMediaInEarlyPhase,
     userLikelyRequestedCanvasAction,
     type CanvasAgentAction,
     type CanvasAgentToolResult,
@@ -67,6 +68,7 @@ export type RunCanvasAgentInput = {
     contextCheckpoint?: string;
     preferredJsonMode?: CanvasAgentJsonFallbackMode;
     getContext: (state: CanvasAgentState) => CanvasAgentContext;
+    getViewportSnapshot?: () => string | null;
     executeAction: (action: CanvasAgentAction, signal?: AbortSignal) => Promise<CanvasAgentToolResult>;
     onEvent?: (event: CanvasAgentRuntimeEvent) => void;
     onReasoning?: (delta: string) => void;
@@ -113,7 +115,12 @@ export async function runCanvasAgent(input: RunCanvasAgentInput): Promise<RunCan
         ? "\n\n【本条消息引用的 Skill】\n" + selectedSkills
             + "\n用户已通过输入框选择并激活以上 Skill，正文已在系统指令中提供。本条没有具体需求时，只简短确认已加载；有具体需求时，直接按所选 Skill 执行该需求，不额外回复加载确认。无需让用户重新选择这些 Skill。"
         : "");
-    let currentUserMessage: CanvasAgentProtocolMessage = { role: "user", content: buildUserContent(requestText, input.references, input.config.textModel || input.config.model) };
+    const modelName = input.config.textModel || input.config.model;
+    const viewportSnapshot = supportsCanvasAgentImageInput(modelName) ? input.getViewportSnapshot?.() || null : null;
+    let currentUserMessage: CanvasAgentProtocolMessage = {
+        role: "user",
+        content: buildUserContent(requestText, input.references, modelName, viewportSnapshot),
+    };
     let protocolMessages = [...input.protocolMessages, currentUserMessage];
     let contextCheckpoint = input.contextCheckpoint;
     const discoveryEnabled = !manualSkills && input.skillCatalog !== undefined;
@@ -167,7 +174,23 @@ export async function runCanvasAgent(input: RunCanvasAgentInput): Promise<RunCan
         const discovery = discoveryEnabled && !loadedSkills.length
             ? { catalog: formatCanvasAgentSkillCatalog(input.skillCatalog || []), guidance: buildSoulSkillGuidance(input.skillCatalog || [], isSoul2CanvasActive(context)) }
             : undefined;
-        const agentTools = canvasAgentTurnTools({ discovery: discoveryEnabled, skillFiles, video: input.enableVideoAnalysis });
+        const allowArrange = canvasAgentAllowsArrangement(input.userText);
+        const allowMediaInEarlyPhase = shouldAllowMediaInEarlyPhase(input.userText, {
+            manualSkills,
+            loadedSkillCount: loadedSkills.length,
+            hasMediaReferences: input.references.some((item) => item.type !== "text") || context.selectedNodeIds.some((id) => {
+                const selected = context.nodes.find((node) => node.id === id);
+                return Boolean(selected && selected.type !== "text");
+            }),
+        });
+        const agentTools = canvasAgentTurnTools({
+            discovery: discoveryEnabled,
+            skillFiles,
+            video: input.enableVideoAnalysis,
+            phase: state.phase,
+            allowMediaInEarlyPhase,
+            allowArrange,
+        });
         const buildPrompt = () => buildCanvasAgentSkillPrompt(state.phase, input.userText, context, skillBodies, contextCheckpoint, skillFiles, false, discovery, manualSkills ? "manual" : loadedSkills.length ? "loaded" : "manual")
             + (input.enableVideoAnalysis
                 ? "\n\n用户要求看懂视频画面时，对引用的真实节点调用 analyze_video。"
@@ -395,15 +418,20 @@ export async function executeActions(
     return { items, state };
 }
 
-function buildUserContent(text: string, references: CanvasAssistantReference[], modelName: string): CanvasAgentContent {
+function buildUserContent(text: string, references: CanvasAssistantReference[], modelName: string, viewportSnapshot?: string | null): CanvasAgentContent {
     const referenceText = references.length
         ? "\n\n本次输入中的节点占位与真实节点一一对应，请按占位分别理解和操作：" + references.map((item) => `${item.label || item.title} → 节点 ${item.id}（${item.title}）`).join("；")
         : "";
     const imageReferences = references.filter((item) => item.dataUrl && (/^data:image\//.test(item.dataUrl) || /^https?:\/\//.test(item.dataUrl)));
-    const imageOrderText = imageReferences.length ? "\n随消息附带的图片顺序：" + imageReferences.map((item, index) => `第 ${index + 1} 张 = ${item.label || item.title}`).join("；") : "";
+    const imageLabels = imageReferences.map((item, index) => `第 ${index + 1} 张 = ${item.label || item.title}`);
     const images = supportsCanvasAgentImageInput(modelName)
         ? imageReferences.map((item) => ({ type: "image_url" as const, image_url: { url: item.dataUrl as string } }))
         : [];
+    if (viewportSnapshot && supportsCanvasAgentImageInput(modelName)) {
+        imageLabels.push(`第 ${images.length + 1} 张 = 当前画布视口布局示意图（#后缀为节点 ID 后 4 位，黄色边框为当前选中节点）`);
+        images.push({ type: "image_url" as const, image_url: { url: viewportSnapshot } });
+    }
+    const imageOrderText = imageLabels.length ? "\n随消息附带的图片顺序：" + imageLabels.join("；") : "";
     if (!images.length) return text + referenceText;
     return [{ type: "text", text: text + referenceText + imageOrderText }, ...images];
 }

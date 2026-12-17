@@ -25,7 +25,8 @@ import { isKIEKlingV3Config, kieKlingOmniVariant } from "@/components/video-sett
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "../utils/canvas-image-data";
+import { buildRegionMarkedDataUrl, compositeCropBackDataUrl, cropDataUrl, splitDataUrl, upscaleDataUrl } from "../utils/canvas-image-data";
+import { renderCanvasViewportSnapshot } from "../utils/canvas-viewport-snapshot";
 import { fitNodeSize, nodeSizeFromRatio } from "../utils/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "../utils/canvas-video-frame";
 import { PANORAMA_IMAGE_SIZE, PANORAMA_NODE_SIZE, buildPanoramaPrompt, isCanvasImageNodeType, isPanoramaNodeType } from "../utils/canvas-panorama";
@@ -467,6 +468,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const connectionsRef = useRef(connections);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
     const viewportRef = useRef(viewport);
+    const sizeRef = useRef(size);
     const connectingParamsRef = useRef(connectingParams);
     const connectionTargetNodeIdRef = useRef(connectionTargetNodeId);
     const selectionBoxRef = useRef(selectionBox);
@@ -871,10 +873,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         connectionsRef.current = connections;
         selectedNodeIdsRef.current = selectedNodeIds;
         viewportRef.current = viewport;
+        sizeRef.current = size;
         connectingParamsRef.current = connectingParams;
         connectionTargetNodeIdRef.current = connectionTargetNodeId;
         pendingConnectionCreateRef.current = pendingConnectionCreate;
-    }, [nodes, connections, selectedNodeIds, viewport, connectingParams, connectionTargetNodeId, pendingConnectionCreate]);
+    }, [nodes, connections, selectedNodeIds, viewport, size, connectingParams, connectionTargetNodeId, pendingConnectionCreate]);
 
     useEffect(() => {
         const previous = previewSourcesRef.current;
@@ -2875,36 +2878,136 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         [effectiveConfig.model, effectiveConfig.textModel, message],
     );
 
-    const cropImageNode = useCallback(async (node: CanvasNodeData, crop: CanvasImageCropRect) => {
-        if (!node.metadata?.content) return;
+    const cropImageNode = useCallback(async (node: CanvasNodeData, crop: CanvasImageCropRect, options?: { title?: string; silent?: boolean }) => {
+        if (!node.metadata?.content) return null;
         const cropped = await cropDataUrl(node.metadata.content, crop);
         const image = await uploadImage(cropped);
         const width = Math.min(node.width, Math.max(220, image.width));
         const childId = nanoid();
+        const connectionId = nanoid();
+        const cropSource = { nodeId: node.id, rect: crop };
         const child: CanvasNodeData = {
             id: childId,
             type: CanvasNodeType.Image,
-            title: "Cropped Image",
+            title: options?.title || `${node.title || "图片"} 局部裁剪`,
             position: { x: node.position.x + node.width + 96, y: node.position.y },
             width,
             height: width * (image.height / image.width),
             metadata: {
                 ...imageMetadata(image),
                 prompt: node.metadata?.prompt,
+                cropSource,
             },
         };
-        setNodes((prev) => [...prev, child]);
-        setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
+        setNodes((prev) => {
+            const next = [...prev, child];
+            nodesRef.current = next;
+            return next;
+        });
+        setConnections((prev) => {
+            const next = [...prev, { id: connectionId, fromNodeId: node.id, toNodeId: childId }];
+            connectionsRef.current = next;
+            return next;
+        });
         setSelectedNodeIds(new Set([childId]));
-        setDialogNodeId(childId);
+        if (!options?.silent) setDialogNodeId(childId);
         setCropNodeId(null);
+        return { nodeId: childId, connectionId, cropSource };
     }, []);
 
+    const compositeCropBackNode = useCallback(async (node: CanvasNodeData, options?: { targetNodeId?: string; feather?: number; title?: string; silent?: boolean }) => {
+        if (!node.metadata?.content) {
+            if (!options?.silent) message.warning("当前节点没有可拼回的图片内容");
+            return { ok: false, code: "image_required", message: "当前节点没有可拼回的图片内容" } satisfies CanvasAgentToolResult;
+        }
+        const resolveCropSource = (startNode: CanvasNodeData) => {
+            if (startNode.metadata?.cropSource) return startNode.metadata.cropSource;
+            const visited = new Set<string>([startNode.id]);
+            const queue: Array<{ id: string; depth: number }> = [{ id: startNode.id, depth: 0 }];
+            while (queue.length) {
+                const current = queue.shift()!;
+                if (current.depth >= 4) continue;
+                for (const conn of connectionsRef.current) {
+                    if (conn.toNodeId !== current.id || visited.has(conn.fromNodeId)) continue;
+                    visited.add(conn.fromNodeId);
+                    const upstream = nodesRef.current.find((item) => item.id === conn.fromNodeId);
+                    if (upstream?.metadata?.cropSource) return upstream.metadata.cropSource;
+                    if (upstream) queue.push({ id: upstream.id, depth: current.depth + 1 });
+                }
+            }
+            return undefined;
+        };
+        const cropSource = resolveCropSource(node);
+        if (!cropSource) {
+            if (!options?.silent) message.warning("找不到该局部图的原始裁切坐标");
+            return { ok: false, code: "crop_source_missing", message: "找不到该节点的原始裁切坐标（请先从原图裁剪后再修复拼回）" } satisfies CanvasAgentToolResult;
+        }
+        const baseNodeId = options?.targetNodeId || cropSource.nodeId;
+        const baseNode = nodesRef.current.find((item) => item.id === baseNodeId);
+        if (!baseNode || !isCanvasImageNodeType(baseNode.type) || !baseNode.metadata?.content) {
+            if (!options?.silent) message.error("找不到可拼回的原主图节点");
+            return { ok: false, code: "base_node_not_found", message: "找不到可拼回的原主图节点 " + baseNodeId } satisfies CanvasAgentToolResult;
+        }
+
+        const hideLoading = options?.silent ? undefined : message.loading("正在羽化拼回原图...", 0);
+        try {
+            const composited = await compositeCropBackDataUrl(baseNode.metadata.content, node.metadata.content, cropSource.rect, options?.feather ?? 0.08);
+            const image = await uploadImage(composited);
+            const size = fitNodeSize(image.width, image.height);
+            const childId = nanoid();
+            const createdConnections: CanvasConnection[] = [
+                { id: nanoid(), fromNodeId: baseNode.id, toNodeId: childId },
+                ...(node.id !== baseNode.id ? [{ id: nanoid(), fromNodeId: node.id, toNodeId: childId }] : []),
+            ];
+            const child: CanvasNodeData = {
+                id: childId,
+                type: CanvasNodeType.Image,
+                title: options?.title || `${baseNode.title || "主图"} 局部拼回`,
+                position: { x: Math.max(baseNode.position.x + baseNode.width, node.position.x + node.width) + 96, y: node.position.y },
+                width: size.width,
+                height: size.height,
+                metadata: {
+                    ...imageMetadata(image),
+                    prompt: node.metadata?.prompt || baseNode.metadata?.prompt,
+                },
+            };
+            setNodes((prev) => {
+                const next = [...prev, child];
+                nodesRef.current = next;
+                return next;
+            });
+            setConnections((prev) => {
+                const next = [...prev, ...createdConnections];
+                connectionsRef.current = next;
+                return next;
+            });
+            setSelectedNodeIds(new Set([childId]));
+            if (!options?.silent) {
+                setDialogNodeId(childId);
+                message.success("已按原裁切区域羽化拼回主图");
+            }
+            return {
+                ok: true,
+                nodeId: childId,
+                baseNodeId: baseNode.id,
+                patchNodeId: node.id,
+                connectionIds: createdConnections.map((conn) => conn.id),
+                status: "success",
+            } satisfies CanvasAgentToolResult;
+        } catch (error) {
+            const errorMessage = error instanceof Error ? error.message : "拼回原图失败";
+            if (!options?.silent) message.error(errorMessage);
+            return { ok: false, code: "composite_failed", message: errorMessage } satisfies CanvasAgentToolResult;
+        } finally {
+            hideLoading?.();
+        }
+    }, [message]);
+
     const splitImageNode = useCallback(
-        async (node: CanvasNodeData, params: CanvasImageSplitParams) => {
-            if (!node.metadata?.content) return;
+        async (node: CanvasNodeData, params: CanvasImageSplitParams, options?: { group?: boolean; title?: string; silent?: boolean }) => {
+            if (!node.metadata?.content) return null;
             setSplitNodeId(null);
-            const hideSplitLoading = message.loading("正在处理切图...", 0);
+            const hideSplitLoading = options?.silent ? undefined : message.loading("正在处理切图...", 0);
             let uploadedImages: UploadedImage[] = [];
 
             try {
@@ -2933,7 +3036,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     return {
                         id,
                         type: CanvasNodeType.Image,
-                        title: `${node.title || "图片"} ${piece.row + 1}-${piece.column + 1}`,
+                        title: `${options?.title || node.title || "图片"} ${piece.row + 1}-${piece.column + 1}`,
                         position: { x: startX + piece.column * (cellWidth + gap), y: startY + piece.row * (cellHeight + gap) },
                         width: cellWidth,
                         height: cellHeight,
@@ -2944,13 +3047,28 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     } satisfies CanvasNodeData;
                 });
 
-                setNodes((prev) => [...prev, ...childNodes]);
-                setConnections((prev) => [...prev, ...childNodes.map((child) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: child.id }))]);
+                const createdConnections = childNodes.map((child) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: child.id }));
+                setNodes((prev) => {
+                    const next = [...prev, ...childNodes];
+                    nodesRef.current = next;
+                    return next;
+                });
+                setConnections((prev) => {
+                    const next = [...prev, ...createdConnections];
+                    connectionsRef.current = next;
+                    return next;
+                });
                 setSelectedNodeIds(new Set(childNodes.map((child) => child.id)));
                 setSelectedConnectionId(null);
-                setDialogNodeId(null);
+                if (!options?.silent) setDialogNodeId(null);
                 uploadedImages = [];
-                message.success(`已切分为 ${childNodes.length} 个子节点`);
+                if (!options?.silent) message.success(`已切分为 ${childNodes.length} 个子节点`);
+                return {
+                    createdNodeIds: childNodes.map((child) => child.id),
+                    connectionIds: createdConnections.map((conn) => conn.id),
+                    rows,
+                    columns,
+                };
             } catch (error) {
                 let cleanupFailed = false;
 
@@ -2963,57 +3081,91 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 }
 
                 const errorMessage = error instanceof Error ? error.message : "切图失败";
-                message.error(cleanupFailed ? `${errorMessage}；部分临时图片清理失败` : errorMessage);
+                if (!options?.silent) message.error(cleanupFailed ? `${errorMessage}；部分临时图片清理失败` : errorMessage);
+                throw new Error(cleanupFailed ? `${errorMessage}；部分临时图片清理失败` : errorMessage);
             } finally {
-                hideSplitLoading();
+                hideSplitLoading?.();
             }
         },
         [message],
     );
 
     const maskEditImageNode = useCallback(
-        async (node: CanvasNodeData, payload: CanvasImageMaskEditPayload) => {
-            if (!node.metadata?.content) return;
+        async (node: CanvasNodeData, payload: CanvasImageMaskEditPayload, options?: { title?: string; silent?: boolean }) => {
+            if (!node.metadata?.content) return null;
             const baseGenerationConfig = buildGenerationConfig(effectiveConfig, node, "image");
             const generationConfig = { ...baseGenerationConfig, model: payload.model || baseGenerationConfig.model, activeChannelId: payload.channelId || baseGenerationConfig.imageChannelId || baseGenerationConfig.activeChannelId, imageChannelId: payload.channelId || baseGenerationConfig.imageChannelId, count: "1", size: node.metadata?.size || "auto" };
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
-                openConfigDialog(true);
-                return;
+                if (!options?.silent) openConfigDialog(true);
+                return { ok: false, code: "model_not_configured", message: "请先在全局配置中完成图片模型配置" } satisfies CanvasAgentToolResult;
             }
             const userPrompt = payload.prompt.trim();
             const prompt = `${IMAGE_MASK_EDIT_PROMPT_PREFIX}${userPrompt}`;
             const childId = nanoid();
+            const connectionId = nanoid();
             const clientTaskId = `client_image_task_${nanoid()}`;
             const markedReference = { id: `${node.id}-marked`, name: `image-${node.id}-marked.png`, type: "image/png", dataUrl: payload.markedDataUrl };
             const generationMetadata = buildImageGenerationMetadata("edit", generationConfig, 1, [markedReference]);
             const childNode: CanvasNodeData = {
                 id: childId,
                 type: CanvasNodeType.Image,
-                title: userPrompt.slice(0, 32) || "局部编辑结果",
+                title: options?.title || userPrompt.slice(0, 32) || "局部编辑结果",
                 position: { x: node.position.x + node.width + 96, y: node.position.y },
                 width: node.width,
                 height: node.height,
-                metadata: { prompt, status: NODE_STATUS_LOADING, startedAt: Date.now(), progress: 0, clientTaskId, imageTaskId: clientTaskId, ...generationMetadata },
+                metadata: {
+                    prompt,
+                    status: NODE_STATUS_LOADING,
+                    startedAt: Date.now(),
+                    progress: 0,
+                    clientTaskId,
+                    imageTaskId: clientTaskId,
+                    ...(node.metadata?.cropSource ? { cropSource: node.metadata.cropSource } : {}),
+                    ...generationMetadata,
+                },
             };
             setMaskEditNodeId(null);
             const runningRequest = Symbol();
             runningRequestRef.current = runningRequest;
             setRunningNodeId(childId);
-            setNodes((prev) => [...prev, childNode]);
-            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
+            setNodes((prev) => {
+                const next = [...prev, childNode];
+                nodesRef.current = next;
+                return next;
+            });
+            setConnections((prev) => {
+                const next = [...prev, { id: connectionId, fromNodeId: node.id, toNodeId: childId }];
+                connectionsRef.current = next;
+                return next;
+            });
             setSelectedNodeIds(new Set([childId]));
             setSelectedConnectionId(null);
-            setDialogNodeId(childId);
+            if (!options?.silent) setDialogNodeId(childId);
             try {
                 const task = await submitNodeTask(childId, clientTaskId, (signal, onServerTask) => createCanvasImageTask(generationConfig, prompt, [markedReference], { signal, onServerTask, nodeId: childId, sourceId: projectId, clientTaskId }));
-                if (!isNodeTaskActive(childId, clientTaskId)) return;
-                setNodes((prev) => applyCanvasImageTaskUpdate(prev, childId, task, childNode.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, clientTaskId));
-                setConnections((prev) => isNodeTaskActive(childId, clientTaskId) ? applyCanvasImageTaskConnections(prev, childId, task) : prev);
+                if (!isNodeTaskActive(childId, clientTaskId)) return null;
+                setNodes((prev) => {
+                    const next = applyCanvasImageTaskUpdate(prev, childId, task, childNode.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, clientTaskId);
+                    nodesRef.current = next;
+                    return next;
+                });
+                setConnections((prev) => {
+                    const next = isNodeTaskActive(childId, clientTaskId) ? applyCanvasImageTaskConnections(prev, childId, task) : prev;
+                    connectionsRef.current = next;
+                    return next;
+                });
+                const updated = nodesRef.current.find((item) => item.id === childId) || childNode;
+                return { ok: true, submitted: true, nodeId: childId, createdNodeIds: [childId], connectionIds: [connectionId], ...canvasAgentTaskSummary(updated) } satisfies CanvasAgentToolResult;
             } catch (error) {
-                if (!isNodeTaskActive(childId, clientTaskId)) return;
+                if (!isNodeTaskActive(childId, clientTaskId)) return null;
                 const errorDetails = error instanceof Error ? error.message : "局部修改失败";
-                message.error(errorDetails);
-                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
+                if (!options?.silent) message.error(errorDetails);
+                setNodes((prev) => {
+                    const next = prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item));
+                    nodesRef.current = next;
+                    return next;
+                });
+                return { ok: false, code: "generation_failed", message: errorDetails, nodeId: childId, connectionIds: [connectionId] } satisfies CanvasAgentToolResult;
             } finally {
                 if (runningRequestRef.current === runningRequest) setRunningNodeId(null);
             }
@@ -3021,87 +3173,131 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         [effectiveConfig, isAiConfigReady, message, openConfigDialog, projectId, isNodeTaskActive, submitNodeTask],
     );
 
-    const upscaleImageNode = useCallback(async (node: CanvasNodeData, params: CanvasImageUpscaleParams) => {
-        if (!node.metadata?.content) return;
+    const upscaleImageNode = useCallback(async (node: CanvasNodeData, params: CanvasImageUpscaleParams, options?: { title?: string; silent?: boolean }) => {
+        if (!node.metadata?.content) return null;
         setUpscaleNodeId(null);
-        const hideLoading = message.loading("正在放大图片...", 0);
+        const hideLoading = options?.silent ? undefined : message.loading("正在放大图片...", 0);
         try {
             const upscaled = await upscaleDataUrl(node.metadata.content, params);
             const image = await uploadImage(upscaled);
             const size = fitNodeSize(image.width, image.height);
             const childId = nanoid();
+            const connectionId = nanoid();
             const child: CanvasNodeData = {
                 id: childId,
                 type: CanvasNodeType.Image,
-                title: "Upscaled Image",
+                title: options?.title || `${node.title || "图片"} 放大`,
                 position: { x: node.position.x + node.width + 96, y: node.position.y },
                 width: size.width,
                 height: size.height,
                 metadata: {
                     ...imageMetadata(image),
                     prompt: node.metadata?.prompt,
+                    ...(node.metadata?.cropSource ? { cropSource: node.metadata.cropSource } : {}),
                 },
             };
-            setNodes((prev) => [...prev, child]);
-            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
+            setNodes((prev) => {
+                const next = [...prev, child];
+                nodesRef.current = next;
+                return next;
+            });
+            setConnections((prev) => {
+                const next = [...prev, { id: connectionId, fromNodeId: node.id, toNodeId: childId }];
+                connectionsRef.current = next;
+                return next;
+            });
             setSelectedNodeIds(new Set([childId]));
-            setDialogNodeId(childId);
+            if (!options?.silent) setDialogNodeId(childId);
+            return { nodeId: childId, connectionId, width: image.width, height: image.height };
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "图片放大失败");
+            const errorMessage = error instanceof Error ? error.message : "图片放大失败";
+            if (!options?.silent) message.error(errorMessage);
+            throw new Error(errorMessage);
         } finally {
-            hideLoading();
+            hideLoading?.();
         }
     }, [message]);
 
     const generateAngleNode = useCallback(
-        async (node: CanvasNodeData, params: CanvasImageAngleParams) => {
-            if (!node.metadata?.content) return;
+        async (node: CanvasNodeData, params: CanvasImageAngleParams, options?: { title?: string; silent?: boolean; submit?: boolean }) => {
+            if (!node.metadata?.content) return null;
             const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, "image"), count: "1" };
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
-                openConfigDialog(true);
-                return;
+                if (!options?.silent) openConfigDialog(true);
+                return { ok: false, code: "model_not_configured", message: "请先在全局配置中完成图片模型配置" } satisfies CanvasAgentToolResult;
             }
             const childId = nanoid();
+            const connectionId = nanoid();
             const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
-            const title = buildAngleLabel(params);
+            const title = options?.title || buildAngleLabel(params);
             const prompt = buildAnglePrompt(params);
             const referenceImages = [{ id: node.id, name: `image-${node.id}.png`, type: node.metadata.mimeType || "image/png", dataUrl: node.metadata.content, storageKey: node.metadata.storageKey }];
             const generationMetadata = buildImageGenerationMetadata("edit", generationConfig, 1, referenceImages);
-            const clientTaskId = `client_image_task_${nanoid()}`;
+            const shouldSubmit = options?.submit !== false;
+            const clientTaskId = shouldSubmit ? `client_image_task_${nanoid()}` : undefined;
             const startedAt = Date.now();
             setAngleNodeId(null);
+            const childNode: CanvasNodeData = {
+                id: childId,
+                type: CanvasNodeType.Image,
+                title,
+                position: { x: node.position.x + node.width + 96, y: node.position.y },
+                width: imageConfig.width,
+                height: imageConfig.height,
+                metadata: {
+                    prompt,
+                    status: shouldSubmit ? NODE_STATUS_LOADING : "idle",
+                    ...(clientTaskId ? { clientTaskId, imageTaskId: clientTaskId, startedAt, progress: 0 } : {}),
+                    ...generationMetadata,
+                },
+            };
+            setNodes((prev) => {
+                const next = [...prev, childNode];
+                nodesRef.current = next;
+                return next;
+            });
+            setConnections((prev) => {
+                const next = [...prev, { id: connectionId, fromNodeId: node.id, toNodeId: childId }];
+                connectionsRef.current = next;
+                return next;
+            });
+            setSelectedNodeIds(new Set([childId]));
+            if (!options?.silent) setDialogNodeId(childId);
+            if (!shouldSubmit || !clientTaskId) {
+                return { ok: true, submitted: false, nodeId: childId, createdNodeIds: [childId], connectionIds: [connectionId], type: CanvasNodeType.Image, status: "idle", message: "多角度节点已创建并配置参数，尚未提交生成" } satisfies CanvasAgentToolResult;
+            }
             const runningRequest = Symbol();
             runningRequestRef.current = runningRequest;
             setRunningNodeId(childId);
-            setNodes((prev) => [
-                ...prev,
-                {
-                    id: childId,
-                    type: CanvasNodeType.Image,
-                    title,
-                    position: { x: node.position.x + node.width + 96, y: node.position.y },
-                    width: imageConfig.width,
-                    height: imageConfig.height,
-                    metadata: { prompt, status: NODE_STATUS_LOADING, clientTaskId, imageTaskId: clientTaskId, startedAt, progress: 0, ...generationMetadata },
-                },
-            ]);
-            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
-            setSelectedNodeIds(new Set([childId]));
-            setDialogNodeId(childId);
             try {
                 const task = await submitNodeTask(childId, clientTaskId, (signal, onServerTask) => createCanvasImageTask(generationConfig, prompt, referenceImages, { signal, onServerTask, nodeId: childId, sourceId: projectId, clientTaskId }));
-                if (!isNodeTaskActive(childId, clientTaskId)) return;
-                setNodes((prev) => applyCanvasImageTaskUpdate(prev, childId, task, startedAt, { width: imageConfig.width, height: imageConfig.height }, clientTaskId));
-                setConnections((prev) => isNodeTaskActive(childId, clientTaskId) ? applyCanvasImageTaskConnections(prev, childId, task) : prev);
+                if (!isNodeTaskActive(childId, clientTaskId)) return null;
+                setNodes((prev) => {
+                    const next = applyCanvasImageTaskUpdate(prev, childId, task, startedAt, { width: imageConfig.width, height: imageConfig.height }, clientTaskId);
+                    nodesRef.current = next;
+                    return next;
+                });
+                setConnections((prev) => {
+                    const next = isNodeTaskActive(childId, clientTaskId) ? applyCanvasImageTaskConnections(prev, childId, task) : prev;
+                    connectionsRef.current = next;
+                    return next;
+                });
+                const updated = nodesRef.current.find((item) => item.id === childId) || childNode;
+                return { ok: true, submitted: true, nodeId: childId, createdNodeIds: [childId], connectionIds: [connectionId], ...canvasAgentTaskSummary(updated) } satisfies CanvasAgentToolResult;
             } catch (error) {
-                if (!isNodeTaskActive(childId, clientTaskId)) return;
+                if (!isNodeTaskActive(childId, clientTaskId)) return null;
                 const errorDetails = error instanceof Error ? error.message : "生成失败";
-                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
+                setNodes((prev) => {
+                    const next = prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item));
+                    nodesRef.current = next;
+                    return next;
+                });
+                return { ok: false, code: "generation_failed", message: errorDetails, nodeId: childId, connectionIds: [connectionId] } satisfies CanvasAgentToolResult;
             } finally {
                 if (runningRequestRef.current === runningRequest) setRunningNodeId(null);
             }
         },
-        [effectiveConfig, message, openConfigDialog, projectId, isNodeTaskActive, submitNodeTask],
+        [effectiveConfig, isAiConfigReady, openConfigDialog, projectId, isNodeTaskActive, submitNodeTask],
     );
 
     const handleFontSizeChange = useCallback((nodeId: string, fontSize: number) => {
@@ -3917,11 +4113,24 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 nodes: nodesRef.current,
                 connections: connectionsRef.current,
                 selectedNodeIds: selectedNodeIdsRef.current,
+                viewport: viewportRef.current,
+                viewportSize: sizeRef.current,
                 config: agentEffectiveConfig,
                 autoGenerateMedia: resolvedAgentConfig.autoGenerateMedia,
                 agentState,
             }),
         [agentEffectiveConfig, currentProject?.title, projectId, resolvedAgentConfig.autoGenerateMedia],
+    );
+
+    const getCanvasViewportSnapshot = useCallback(
+        () => renderCanvasViewportSnapshot({
+            nodes: nodesRef.current,
+            connections: connectionsRef.current,
+            viewport: viewportRef.current,
+            viewportSize: sizeRef.current,
+            selectedNodeIds: selectedNodeIdsRef.current,
+        }),
+        [],
     );
 
     const executeCanvasAgentAction = useCallback(
@@ -3996,7 +4205,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 };
             };
 
-            const isAgentWriteAction = action.name === "generate_image" || action.name === "edit_image" || action.name === "generate_video" || action.name === "generate_audio" || action.name === "create_text_node" || action.name === "update_text_node" || action.name === "update_node" || action.name === "delete_node" || action.name === "create_connection" || action.name === "delete_connection" || action.name === "create_group" || action.name === "arrange_nodes";
+            const isAgentWriteAction = action.name === "generate_image" || action.name === "edit_image" || action.name === "split_image" || action.name === "upscale_image" || action.name === "crop_image" || action.name === "change_image_angle" || action.name === "composite_crop_back" || action.name === "generate_video" || action.name === "generate_audio" || action.name === "create_text_node" || action.name === "update_text_node" || action.name === "update_node" || action.name === "delete_node" || action.name === "create_connection" || action.name === "delete_connection" || action.name === "create_group" || action.name === "arrange_nodes";
             const autoTitlePending = useCanvasStore.getState().projects.find((project) => project.id === projectId)?.autoTitlePending === true;
             if (autoTitlePending && action.name !== "create_primary_script_node" && isAgentWriteAction) {
                 updateProject(projectId, { autoTitlePending: false });
@@ -4260,6 +4469,100 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     return { ok: true, arrangedNodeIds: targetNodes.map((node) => node.id) };
                 }
 
+                if (action.name === "split_image") {
+                    const nodeId = stringValue("nodeId");
+                    const node = getNode(nodeId);
+                    if (!node) return missingNodeResult(nodeId);
+                    if (!isCanvasImageNodeType(node.type) || !node.metadata?.content) {
+                        return { ok: false, code: "image_reference_required", message: "切图需要已有图片内容的图片节点" };
+                    }
+                    const horizontalLines = Array.isArray(args.horizontalLines) ? (args.horizontalLines as number[]) : [];
+                    const verticalLines = Array.isArray(args.verticalLines) ? (args.verticalLines as number[]) : [];
+                    const result = await splitImageNode(node, { horizontalLines, verticalLines }, {
+                        title: stringValue("title") || undefined,
+                        silent: true,
+                    });
+                    if (!result) return { ok: false, code: "split_failed", message: "切图未产生子节点" };
+                    let groupId: string | undefined;
+                    if (args.group === true && result.createdNodeIds.length >= 2) {
+                        groupId = createGroupFromSelection(result.createdNodeIds) || undefined;
+                        if (groupId && stringValue("title")) {
+                            commitNodes(nodesRef.current.map((item) => (item.id === groupId ? { ...item, title: stringValue("title") } : item)));
+                        }
+                    }
+                    return { ok: true, ...result, ...(groupId ? { groupId } : {}), status: "success" };
+                }
+
+                if (action.name === "upscale_image") {
+                    const nodeId = stringValue("nodeId");
+                    const node = getNode(nodeId);
+                    if (!node) return missingNodeResult(nodeId);
+                    if (!isCanvasImageNodeType(node.type) || !node.metadata?.content) {
+                        return { ok: false, code: "image_reference_required", message: "放大需要已有图片内容的图片节点" };
+                    }
+                    const result = await upscaleImageNode(node, {
+                        targetLongEdge: Number(args.targetLongEdge) || 2048,
+                        algorithm: (args.algorithm as CanvasImageUpscaleParams["algorithm"]) || "high",
+                    }, {
+                        title: stringValue("title") || undefined,
+                        silent: true,
+                    });
+                    if (!result) return { ok: false, code: "upscale_failed", message: "图片放大失败" };
+                    return { ok: true, ...result, createdNodeIds: [result.nodeId], connectionIds: [result.connectionId], status: "success" };
+                }
+
+                if (action.name === "crop_image") {
+                    const nodeId = stringValue("nodeId");
+                    const node = getNode(nodeId);
+                    if (!node) return missingNodeResult(nodeId);
+                    if (!isCanvasImageNodeType(node.type) || !node.metadata?.content) {
+                        return { ok: false, code: "image_reference_required", message: "裁剪需要已有图片内容的图片节点" };
+                    }
+                    const result = await cropImageNode(node, {
+                        x: Number(args.x),
+                        y: Number(args.y),
+                        width: Number(args.width),
+                        height: Number(args.height),
+                    }, {
+                        title: stringValue("title") || undefined,
+                        silent: true,
+                    });
+                    if (!result) return { ok: false, code: "crop_failed", message: "裁剪失败" };
+                    return { ok: true, ...result, createdNodeIds: [result.nodeId], connectionIds: [result.connectionId], status: "success" };
+                }
+
+                if (action.name === "change_image_angle") {
+                    const nodeId = stringValue("nodeId");
+                    const node = getNode(nodeId);
+                    if (!node) return missingNodeResult(nodeId);
+                    if (!isCanvasImageNodeType(node.type) || !node.metadata?.content) {
+                        return { ok: false, code: "image_reference_required", message: "多角度生成需要已有图片内容的图片节点" };
+                    }
+                    const result = await generateAngleNode(node, {
+                        horizontalAngle: Number(args.horizontalAngle ?? 0),
+                        pitchAngle: Number(args.pitchAngle ?? 9),
+                        cameraDistance: Number(args.cameraDistance ?? 4.8),
+                        wideAngle: args.wideAngle === true,
+                    }, {
+                        title: stringValue("title") || undefined,
+                        silent: true,
+                        submit: resolvedAgentConfig.autoGenerateMedia,
+                    });
+                    return result || { ok: false, code: "angle_failed", message: "多角度生成未完成" };
+                }
+
+                if (action.name === "composite_crop_back") {
+                    const nodeId = stringValue("nodeId");
+                    const node = getNode(nodeId);
+                    if (!node) return missingNodeResult(nodeId);
+                    return await compositeCropBackNode(node, {
+                        targetNodeId: stringValue("targetNodeId") || undefined,
+                        feather: typeof args.feather === "number" ? args.feather : 0.08,
+                        title: stringValue("title") || undefined,
+                        silent: true,
+                    });
+                }
+
                 if (action.name === "generate_image" || action.name === "edit_image" || action.name === "generate_video" || action.name === "generate_audio") {
                     const mode: CanvasNodeGenerationMode = action.name === "generate_video" ? "video" : action.name === "generate_audio" ? "audio" : "image";
                     const targetType = mode === "video" ? CanvasNodeType.Video : mode === "audio" ? CanvasNodeType.Audio : CanvasNodeType.Image;
@@ -4269,8 +4572,42 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     const missingNodeId = validateNodeIds(sourceNodeIds);
                     if (missingNodeId) return missingNodeResult(missingNodeId);
                     const sourceNodes = sourceNodeIds.map((nodeId) => getNode(nodeId)!);
-                    if (action.name === "edit_image" && !sourceNodes.some((node) => isCanvasImageNodeType(node.type) && Boolean(node.metadata?.content))) {
+                    const primaryImageNode = sourceNodes.find((node) => isCanvasImageNodeType(node.type) && Boolean(node.metadata?.content));
+                    if (action.name === "edit_image" && !primaryImageNode) {
                         return { ok: false, code: "image_reference_required", message: "图片编辑需要至少一个已有内容的图片节点" };
+                    }
+
+                    const editMode = action.name === "edit_image" ? stringValue("editMode") : "";
+                    const targetHint = action.name === "edit_image" ? stringValue("targetHint") : "";
+                    const editRegion = action.name === "edit_image" && args.region && typeof args.region === "object"
+                        ? (args.region as CanvasImageCropRect)
+                        : null;
+                    const rawPrompt = stringValue("prompt");
+                    const editPrefix = action.name === "edit_image"
+                        ? [
+                            editMode === "text_edit"
+                                ? "仅修改指定文字内容，保持原图构图、人物、背景、材质、光影和其他区域完全不变。"
+                                : editMode === "touch_edit"
+                                    ? "仅局部修改目标元素，保持其余区域的构图、人物、姿态、光线与风格完全不变。"
+                                    : "",
+                            targetHint ? `目标位置：${targetHint}。` : "",
+                        ].filter(Boolean).join("")
+                        : "";
+                    const prompt = editPrefix ? `${editPrefix}${rawPrompt}` : rawPrompt;
+
+                    if (action.name === "edit_image" && editRegion && primaryImageNode?.metadata?.content && resolvedAgentConfig.autoGenerateMedia) {
+                        const markedDataUrl = await buildRegionMarkedDataUrl(primaryImageNode.metadata.content, editRegion);
+                        const editConfig = buildGenerationConfig(agentEffectiveConfig, primaryImageNode, "image");
+                        const result = await maskEditImageNode(primaryImageNode, {
+                            prompt,
+                            markedDataUrl,
+                            model: editConfig.model,
+                            channelId: editConfig.imageChannelId || editConfig.activeChannelId,
+                        }, {
+                            title: stringValue("title") || undefined,
+                            silent: true,
+                        });
+                        return result || { ok: false, code: "mask_edit_failed", message: "局部遮罩编辑未完成" };
                     }
 
                     const generationConfig = buildGenerationConfig(agentEffectiveConfig, undefined, mode);
@@ -4280,7 +4617,9 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     }
                     if (agentWorkflowRef && !useUserStore.getState().token) return { ok: false, code: "login_required", message: "工作流生成需要先登录" };
 
-                    const prompt = stringValue("prompt");
+                    const inheritedCropSource = action.name === "edit_image"
+                        ? sourceNodes.find((item) => item.metadata?.cropSource)?.metadata?.cropSource
+                        : undefined;
                     const metadata: CanvasNodeMetadata = {
                         prompt,
                         excludeUpstreamText: true,
@@ -4289,6 +4628,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         workflowRef: agentWorkflowRef,
                         channelId: mode === "video" ? generationConfig.videoChannelId : mode === "audio" ? generationConfig.audioChannelId : generationConfig.imageChannelId,
                         size: stringValue("size") || generationConfig.size,
+                        ...(inheritedCropSource ? { cropSource: inheritedCropSource } : {}),
                     };
                     if (mode === "image") {
                         metadata.quality = generationConfig.quality;
@@ -4387,7 +4727,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 return { ok: false, code: "tool_error", message: error instanceof Error ? error.message : "画布工具执行失败" };
             }
         },
-        [agentEffectiveConfig, createGroupFromSelection, currentProject?.title, deleteConnection, deleteNodes, getCanvasCenter, handleGenerateNode, isAiConfigReady, projectId, renameProject, resolvedAgentConfig.autoGenerateMedia, updateProject],
+        [agentEffectiveConfig, compositeCropBackNode, createGroupFromSelection, cropImageNode, currentProject?.title, deleteConnection, deleteNodes, generateAngleNode, getCanvasCenter, handleGenerateNode, isAiConfigReady, maskEditImageNode, projectId, renameProject, resolvedAgentConfig.autoGenerateMedia, splitImageNode, updateProject, upscaleImageNode],
     );
 
     const handleRetryNode = useCallback(
@@ -4986,6 +5326,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         setMaskEditNodeId(node.id);
                     }}
                     onCrop={(node) => setCropNodeId(node.id)}
+                    onCompositeBack={(node) => void compositeCropBackNode(node)}
                     onSplit={(node) => setSplitNodeId(node.id)}
                     onUpscale={(node) => setUpscaleNodeId(node.id)}
                     onSuperResolve={(node) => setSuperResolveNodeId(node.id)}
@@ -5207,7 +5548,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     </div>
                 </Modal>
 
-                {cropNode?.metadata?.content ? <CanvasNodeCropDialog dataUrl={cropNode.metadata.content} open={Boolean(cropNode)} onClose={() => setCropNodeId(null)} onConfirm={(crop) => cropImageNode(cropNode!, crop)} /> : null}
+                {cropNode?.metadata?.content ? <CanvasNodeCropDialog dataUrl={cropNode.metadata.content} open={Boolean(cropNode)} onClose={() => setCropNodeId(null)} onConfirm={async (crop) => { await cropImageNode(cropNode!, crop); }} /> : null}
 
                 {maskEditNode?.metadata?.content && maskEditConfig ? (
                     <CanvasNodeMaskEditDialog
@@ -5230,9 +5571,9 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     />
                 ) : null}
 
-                {splitNode?.metadata?.content ? <CanvasNodeSplitDialog dataUrl={splitNode.metadata.content} open={Boolean(splitNode)} onClose={() => setSplitNodeId(null)} onConfirm={(params) => splitImageNode(splitNode!, params)} /> : null}
+                {splitNode?.metadata?.content ? <CanvasNodeSplitDialog dataUrl={splitNode.metadata.content} open={Boolean(splitNode)} onClose={() => setSplitNodeId(null)} onConfirm={(params) => { void splitImageNode(splitNode!, params).catch(() => undefined); }} /> : null}
 
-                {upscaleNode?.metadata?.content ? <CanvasNodeUpscaleDialog dataUrl={upscaleNode.metadata.content} open={Boolean(upscaleNode)} onClose={() => setUpscaleNodeId(null)} onConfirm={(params) => void upscaleImageNode(upscaleNode!, params)} /> : null}
+                {upscaleNode?.metadata?.content ? <CanvasNodeUpscaleDialog dataUrl={upscaleNode.metadata.content} open={Boolean(upscaleNode)} onClose={() => setUpscaleNodeId(null)} onConfirm={(params) => { void upscaleImageNode(upscaleNode!, params).catch(() => undefined); }} /> : null}
 
                 <Modal title="AI 超分" open={Boolean(superResolveNode?.metadata?.content)} centered footer={null} onCancel={() => setSuperResolveNodeId(null)}>
                     <div className="py-8 text-center text-base font-medium">暂未实现</div>
@@ -5305,6 +5646,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         setAssetPickerOpen(true);
                     }}
                     getAgentContext={getCanvasAgentContext}
+                    getViewportSnapshot={getCanvasViewportSnapshot}
                     onExecuteAction={executeCanvasAgentAction}
                     onCollapseStart={() =>
                         setAgentPanel((current) => ({ ...current, open: false }))
@@ -6332,6 +6674,8 @@ function canvasAgentNodeSummary(node: CanvasNodeData) {
         id: node.id,
         type: node.type,
         title: node.title,
+        bounds: { x: Math.round(node.position.x), y: Math.round(node.position.y), w: Math.round(node.width), h: Math.round(node.height) },
+        ...(node.metadata?.cropSource ? { cropSource: node.metadata.cropSource } : {}),
         text: isText ? content.slice(0, 4000) : undefined,
         mediaUrl: !isText && content && !content.startsWith("data:") ? content : undefined,
         hasMedia: !isText ? Boolean(content) : undefined,

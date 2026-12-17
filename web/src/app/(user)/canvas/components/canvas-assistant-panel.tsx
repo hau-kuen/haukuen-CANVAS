@@ -111,6 +111,7 @@ type CanvasAssistantPanelProps = {
     onOpenUpload: () => void;
     onOpenAssets: () => void;
     getAgentContext: (state: CanvasAgentState) => CanvasAgentContext;
+    getViewportSnapshot?: () => string | null;
     onExecuteAction: (action: CanvasAgentAction, messageReferenceNodeIds: string[]) => Promise<CanvasAgentToolResult>;
     onCollapseStart: () => void;
     onCollapse: () => void;
@@ -143,6 +144,7 @@ export function CanvasAssistantPanel({
     onOpenUpload,
     onOpenAssets,
     getAgentContext,
+    getViewportSnapshot,
     onExecuteAction,
     onCollapseStart,
     onCollapse,
@@ -592,6 +594,7 @@ export function CanvasAssistantPanel({
                 contextCheckpoint: session.contextCheckpoint,
                 preferredJsonMode: session.jsonToolFallbackKey === jsonToolFallbackKey ? session.jsonToolFallbackMode || "structured-json" : undefined,
                 getContext: getAgentContext,
+                getViewportSnapshot,
                 executeAction: async (action, signal = controller.signal) => {
                     if (mode !== "api" || action.name !== "analyze_video") {
                         return executeCanvasTool(action, messageReferenceNodeIds, activeSkills, mode, signal);

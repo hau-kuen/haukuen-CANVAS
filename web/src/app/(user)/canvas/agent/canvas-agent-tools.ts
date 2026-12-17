@@ -26,6 +26,11 @@ export const CANVAS_AGENT_ACTION_NAMES = [
     "arrange_nodes",
     "generate_image",
     "edit_image",
+    "split_image",
+    "upscale_image",
+    "crop_image",
+    "change_image_angle",
+    "composite_crop_back",
     "generate_video",
     "generate_audio",
     "get_media_task_status",
@@ -70,9 +75,63 @@ export type ParsedCanvasAgentJson = {
 
 const STRING = { type: "string" };
 const STRING_ARRAY = { type: "array", items: { type: "string" }, maxItems: 50 };
+const NUMBER_ARRAY = { type: "array", items: { type: "number" }, maxItems: 20 };
+const NORMALIZED_RECT = {
+    type: "object",
+    properties: {
+        x: { type: "number", minimum: 0, maximum: 1 },
+        y: { type: "number", minimum: 0, maximum: 1 },
+        width: { type: "number", exclusiveMinimum: 0, maximum: 1 },
+        height: { type: "number", exclusiveMinimum: 0, maximum: 1 },
+    },
+    required: ["x", "y", "width", "height"],
+    additionalProperties: false,
+};
 const PHASES: CanvasAgentPhase[] = ["intake", "concept", "script", "breakdown", "references", "storyboard", "video", "audio", "review", "complete"];
+const EARLY_PLANNING_PHASES = new Set<CanvasAgentPhase>(["intake", "concept", "script", "breakdown"]);
+const MEDIA_GENERATION_TOOL_NAMES = new Set<CanvasAgentActionName>([
+    "generate_image",
+    "edit_image",
+    "change_image_angle",
+    "generate_video",
+    "generate_audio",
+]);
 const NODE_TYPES = ["image", "panorama", "text", "config", "video", "audio", "director", "group"];
+const EDIT_MODES = ["general", "touch_edit", "text_edit", "clothing_swap"] as const;
+const UPSCALE_ALGORITHMS = ["high", "bilinear", "nearest"] as const;
 const ACTION_NAME_SET = new Set<string>(CANVAS_AGENT_ACTION_NAMES);
+
+const ARG_KEY_ALIASES: Record<string, string> = {
+    node_id: "nodeId",
+    source_node_ids: "sourceNodeIds",
+    from_node_id: "fromNodeId",
+    to_node_id: "toNodeId",
+    connection_id: "connectionId",
+    node_ids: "nodeIds",
+    skill_id: "skillId",
+    project_title: "projectTitle",
+    page_size: "pageSize",
+    target_duration_seconds: "targetDurationSeconds",
+    approved_plan: "approvedPlan",
+    approved_node_ids: "approvedNodeIds",
+    reference_node_ids: "referenceNodeIds",
+    soul_id: "soulId",
+    soul_strength: "soulStrength",
+    clothing_swap: "clothingSwap",
+    edit_mode: "editMode",
+    target_hint: "targetHint",
+    generate_audio: "generateAudio",
+    start_ms: "startMs",
+    end_ms: "endMs",
+    horizontal_lines: "horizontalLines",
+    vertical_lines: "verticalLines",
+    target_long_edge: "targetLongEdge",
+    horizontal_angle: "horizontalAngle",
+    pitch_angle: "pitchAngle",
+    camera_distance: "cameraDistance",
+    wide_angle: "wideAngle",
+    target_node_id: "targetNodeId",
+};
 
 function defineTool(name: CanvasAgentActionName, description: string, properties: Record<string, unknown> = {}, required?: string[]): CanvasAgentToolDefinition {
     return {
@@ -156,7 +215,7 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
     defineTool("arrange_nodes", "整理指定节点；不传 nodeIds 时整理当前画布顶层节点。", { nodeIds: STRING_ARRAY }),
     defineTool(
         "generate_image",
-        "创建图片节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片任务链路。sourceNodeIds 只放真实直接来源，独立生成必须传空数组；其中图片按数组顺序编号为图片1、图片2。",
+        "创建图片节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片任务链路。sourceNodeIds 只放真实直接来源，独立生成传空数组；省略时默认沿用本轮引用节点。图片按数组顺序编号为图片1、图片2。",
         {
             prompt: STRING,
             title: STRING,
@@ -166,11 +225,11 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
             soulId: { type: "string", description: "模式 B 的已完成 Soul ID。模式 A 不要传。" },
             soulStrength: { type: "number", exclusiveMinimum: 0, maximum: 1, description: "Soul ID 强度，必须大于 0 且不超过 1。省略时为 1。" },
         },
-        ["prompt", "sourceNodeIds"],
+        ["prompt"],
     ),
     defineTool(
         "edit_image",
-        "创建图片编辑节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片编辑链路；必须提供至少一个真实图片来源节点，图片按 sourceNodeIds 顺序编号。换装时 clothingSwap 必须为 true，以便改用图片编辑模型而不是 Soul image-to-image。",
+        "创建图片编辑节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片编辑链路；至少需要一个真实图片来源节点（省略 sourceNodeIds 时默认沿用本轮引用）。支持 editMode（general/touch_edit/text_edit/clothing_swap）、targetHint 与可选归一化 region 蓝框局部编辑。",
         {
             prompt: STRING,
             title: STRING,
@@ -178,12 +237,77 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
             size: STRING,
             count: { type: "integer", minimum: 1, maximum: 15 },
             clothingSwap: { type: "boolean", description: "true 时只替换服装，并改用已配置的图片编辑模型。" },
+            editMode: { type: "string", enum: [...EDIT_MODES], description: "编辑模式：general 通用改图，touch_edit 局部点选精修，text_edit 精准改字不毁图，clothing_swap 换装。" },
+            targetHint: { type: "string", description: "局部精修或改字的目标位置/元素说明，例如右下角价格文字、模特左脚鞋面。" },
+            region: { ...NORMALIZED_RECT, description: "可选归一化局部区域（0~1），提供后在主参考图上绘制蓝色高亮框走局部遮罩编辑。" },
         },
-        ["prompt", "sourceNodeIds"],
+        ["prompt"],
+    ),
+    defineTool(
+        "split_image",
+        "将宫格图或多格图片节点按行列或自定义分割线拆分为多个子图片节点，可选自动归组。纯本地图像处理，不消耗生图额度。",
+        {
+            nodeId: STRING,
+            rows: { type: "integer", minimum: 1, maximum: 6, description: "均匀切分的行数（默认 2，与 columns 至少一项 > 1）。" },
+            columns: { type: "integer", minimum: 1, maximum: 6, description: "均匀切分的列数（默认 2）。" },
+            horizontalLines: { ...NUMBER_ARRAY, description: "可选自定义水平分割线（0~1 归一化坐标），优先于 rows。" },
+            verticalLines: { ...NUMBER_ARRAY, description: "可选自定义垂直分割线（0~1 归一化坐标），优先于 columns。" },
+            group: { type: "boolean", description: "是否将切分结果自动归组，默认 false。" },
+            title: STRING,
+        },
+        ["nodeId"],
+    ),
+    defineTool(
+        "upscale_image",
+        "将已有图片节点按目标长边像素（1024/2048/4096）放大并生成新节点。纯本地高清插值放大，不消耗生图额度。",
+        {
+            nodeId: STRING,
+            targetLongEdge: { type: "integer", minimum: 512, maximum: 4096, description: "目标长边像素，常用 2048 或 4096，默认 2048。" },
+            algorithm: { type: "string", enum: [...UPSCALE_ALGORITHMS], description: "放大算法：high（默认高清插值）/ bilinear / nearest。" },
+            title: STRING,
+        },
+        ["nodeId"],
+    ),
+    defineTool(
+        "crop_image",
+        "按归一化矩形（0~1）裁剪已有图片节点并生成新子节点，同时记录原图坐标溯源，方便局部精修后羽化拼回原图。",
+        {
+            nodeId: STRING,
+            x: { type: "number", minimum: 0, maximum: 1 },
+            y: { type: "number", minimum: 0, maximum: 1 },
+            width: { type: "number", exclusiveMinimum: 0, maximum: 1 },
+            height: { type: "number", exclusiveMinimum: 0, maximum: 1 },
+            title: STRING,
+        },
+        ["nodeId", "x", "y", "width", "height"],
+    ),
+    defineTool(
+        "change_image_angle",
+        "基于已有图片节点调用图片编辑模型重新生成同一主体的多角度视角（左右角度、俯仰角度、镜头距离、广角），保持主体与材质一致。",
+        {
+            nodeId: STRING,
+            horizontalAngle: { type: "number", minimum: -60, maximum: 60, description: "左右旋转角度（-60 到 60 度，负向左、正向右，默认 0）。" },
+            pitchAngle: { type: "number", minimum: -45, maximum: 45, description: "俯仰角度（-45 仰视到 45 俯视，默认 9）。" },
+            cameraDistance: { type: "number", minimum: 1, maximum: 10, description: "镜头距离（1 近景到 10 远景，默认 4.8）。" },
+            wideAngle: { type: "boolean", description: "是否使用广角镜头，默认 false。" },
+            title: STRING,
+        },
+        ["nodeId"],
+    ),
+    defineTool(
+        "composite_crop_back",
+        "将经过局部裁切并修复/放大的图片节点，按原裁切区域坐标与羽化边缘精准拼回原主图并生成新节点。适用于全身图局部修鞋、修 Logo、修细节后的无损回贴。",
+        {
+            nodeId: STRING,
+            targetNodeId: { type: "string", description: "可选目标主图节点 ID；省略时自动使用节点元数据中记录的 cropSource.nodeId。" },
+            feather: { type: "number", minimum: 0, maximum: 0.25, description: "边缘羽化比例（0~0.25，默认 0.08）。" },
+            title: STRING,
+        },
+        ["nodeId"],
     ),
     defineTool(
         "generate_video",
-        "创建视频节点和来源连线，并按 Agent 自动生成设置决定是否提交现有视频任务链路。sourceNodeIds 只放真实直接来源，独立生成必须传空数组；其中图片、视频、音频分别按各自顺序编号。",
+        "创建视频节点和来源连线，并按 Agent 自动生成设置决定是否提交现有视频任务链路。sourceNodeIds 只放真实直接来源，独立生成传空数组；省略时默认沿用本轮引用节点。图片、视频、音频分别按各自顺序编号。",
         {
             prompt: { type: "string", description: "完整视频提示词，可包含多个内部镜头。有已确认定稿且用户未要求修改时，直接完整填入定稿，不得摘要、删减或另写一版；保留镜头顺序、时间区间、对白/旁白全文和资产引用说明。各镜头时长之和须等于本次视频总时长；不能将各镜统一改成默认 videoSeconds，也不因有分镜就强制拆成多个生成任务。" },
             model: { type: "string", description: "当前视频模型名称，仅用于标注；实际使用前端配置的模型，不覆盖配置。" },
@@ -193,13 +317,13 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
             seconds: { type: "integer", minimum: -1, maximum: 30, description: "本次视频任务的总时长（秒），不是每个内部镜头的时长。按 videoDuration 的合法范围或离散值填写已确认时长；仅省略时使用当前 videoSeconds 默认值，不得把默认值当成上限。-1 仅用于支持智能时长的模型。" },
             generateAudio: { type: "boolean", description: "仅在用户明确要求本次启用视频音频或将整个视频静音时传入。其余情况省略，沿用全局视频音频设置。无背景音乐和无字幕要求写入 prompt。" },
         },
-        ["prompt", "sourceNodeIds"],
+        ["prompt"],
     ),
     defineTool(
         "generate_audio",
-        "创建音频节点和来源连线，并按 Agent 自动生成设置决定是否提交现有音频任务链路。prompt 是实际朗读文本，instructions 是音色/演绎说明；sourceNodeIds 只放真实直接来源，独立生成必须传空数组。",
+        "创建音频节点和来源连线，并按 Agent 自动生成设置决定是否提交现有音频任务链路。prompt 是实际朗读文本，instructions 是音色/演绎说明；sourceNodeIds 只放真实直接来源，独立生成传空数组。",
         { prompt: STRING, title: STRING, sourceNodeIds: STRING_ARRAY, voice: STRING, instructions: STRING },
-        ["prompt", "sourceNodeIds"],
+        ["prompt"],
     ),
     defineTool("get_media_task_status", "读取图片、视频或音频节点的生成状态。", { nodeId: STRING }, ["nodeId"]),
 ];
@@ -207,11 +331,18 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
 export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = nanoid()): CanvasAgentAction {
     if (typeof name !== "string" || !ACTION_NAME_SET.has(name)) throw new Error("模型返回了不允许的工具");
     if (args !== undefined && !isRecord(args)) throw new Error(name + " 的 arguments 必须是对象");
-    const input = isRecord(args) ? args : {};
     const definition = canvasAgentToolDefinition(name);
     const { properties, required = [] } = definition.function.parameters;
-    const unknownKeys = Object.keys(input).filter((key) => !Object.prototype.hasOwnProperty.call(properties, key));
-    if (unknownKeys.length) throw new Error(name + " 不支持参数：" + unknownKeys.join("、"));
+    const rawInput = isRecord(args) ? args : {};
+    const input: Record<string, unknown> = {};
+    for (const [rawKey, value] of Object.entries(rawInput)) {
+        if (value === undefined || value === null) continue;
+        const mappedKey = Object.prototype.hasOwnProperty.call(properties, rawKey)
+            ? rawKey
+            : ARG_KEY_ALIASES[rawKey];
+        if (!mappedKey || !Object.prototype.hasOwnProperty.call(properties, mappedKey)) continue;
+        if (!Object.prototype.hasOwnProperty.call(input, mappedKey)) input[mappedKey] = value;
+    }
     const missingKeys = required.filter((key) => input[key] === undefined);
     if (missingKeys.length) throw new Error(name + " 的 arguments 缺少必填参数：" + missingKeys.join("、"));
     const actionName = name as CanvasAgentActionName;
@@ -330,23 +461,93 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
         case "generate_image":
         case "edit_image": {
             const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
+            const clothingSwap = optionalBoolean(input.clothingSwap, "clothingSwap");
+            const rawEditMode = optionalString(input.editMode);
+            if (rawEditMode && !EDIT_MODES.includes(rawEditMode as (typeof EDIT_MODES)[number])) throw new Error("editMode 必须是 general、touch_edit、text_edit 或 clothing_swap");
+            const editMode = rawEditMode as (typeof EDIT_MODES)[number] | "";
+            const effectiveClothingSwap = clothingSwap === true || editMode === "clothing_swap";
+            if (actionName === "generate_image" && effectiveClothingSwap) throw new Error("换装请使用 edit_image，并设置 clothingSwap");
+            if (actionName === "edit_image" && sourceNodeIds && !sourceNodeIds.length) throw new Error("edit_image 缺少图片来源节点");
+            const targetHint = optionalString(input.targetHint);
+            const region = input.region !== undefined ? parseNormalizedRect(input.region, "region") : undefined;
+            const soulId = optionalString(input.soulId);
+            const soulStrength = optionalSoulStrength(input.soulStrength);
             normalized = {
                 prompt: requiredString(input.prompt, "prompt"),
                 ...(sourceNodeIds ? { sourceNodeIds } : {}),
                 ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
                 ...(optionalString(input.size) ? { size: optionalString(input.size) } : {}),
                 ...(boundedInteger(input.count, 1, 15) ? { count: boundedInteger(input.count, 1, 15) } : {}),
-            };
-            if (actionName === "edit_image" && sourceNodeIds && !sourceNodeIds.length) throw new Error("edit_image 缺少图片来源节点");
-            if (actionName === "generate_image" && input.clothingSwap === true) throw new Error("换装请使用 edit_image，并设置 clothingSwap");
-            const soulId = optionalString(input.soulId);
-            const soulStrength = optionalSoulStrength(input.soulStrength);
-            if (input.clothingSwap !== undefined && typeof input.clothingSwap !== "boolean") throw new Error("clothingSwap 必须是布尔值");
-            normalized = {
-                ...normalized,
                 ...(soulId ? { soulId } : {}),
                 ...(soulStrength !== undefined ? { soulStrength } : {}),
-                ...(input.clothingSwap === true ? { clothingSwap: true } : {}),
+                ...(effectiveClothingSwap ? { clothingSwap: true } : {}),
+                ...(actionName === "edit_image" && editMode ? { editMode } : {}),
+                ...(actionName === "edit_image" && targetHint ? { targetHint } : {}),
+                ...(actionName === "edit_image" && region ? { region } : {}),
+            };
+            break;
+        }
+        case "split_image": {
+            const rows = boundedInteger(input.rows, 1, 6);
+            const columns = boundedInteger(input.columns, 1, 6);
+            const horizontalLines = parseNormalizedLines(input.horizontalLines, "horizontalLines");
+            const verticalLines = parseNormalizedLines(input.verticalLines, "verticalLines");
+            const group = optionalBoolean(input.group, "group");
+            const finalHorizontal = horizontalLines ?? buildUniformLines(rows ?? (verticalLines ? 1 : 2));
+            const finalVertical = verticalLines ?? buildUniformLines(columns ?? (horizontalLines ? 1 : 2));
+            if (!finalHorizontal.length && !finalVertical.length) throw new Error("split_image 至少需要切分为 2 份");
+            normalized = {
+                nodeId: requiredString(input.nodeId, "nodeId"),
+                horizontalLines: finalHorizontal,
+                verticalLines: finalVertical,
+                ...(group === true ? { group: true } : {}),
+                ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
+            };
+            break;
+        }
+        case "upscale_image": {
+            const targetLongEdge = boundedInteger(input.targetLongEdge, 512, 4096) ?? 2048;
+            const rawAlgorithm = optionalString(input.algorithm) || "high";
+            if (!UPSCALE_ALGORITHMS.includes(rawAlgorithm as (typeof UPSCALE_ALGORITHMS)[number])) throw new Error("algorithm 必须是 high、bilinear 或 nearest");
+            normalized = {
+                nodeId: requiredString(input.nodeId, "nodeId"),
+                targetLongEdge,
+                algorithm: rawAlgorithm,
+                ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
+            };
+            break;
+        }
+        case "crop_image": {
+            const rect = parseNormalizedRect(input, "crop_image");
+            normalized = {
+                nodeId: requiredString(input.nodeId, "nodeId"),
+                ...rect,
+                ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
+            };
+            break;
+        }
+        case "change_image_angle": {
+            const horizontalAngle = boundedNumber(input.horizontalAngle, -60, 60) ?? 0;
+            const pitchAngle = boundedNumber(input.pitchAngle, -45, 45) ?? 9;
+            const cameraDistance = boundedNumber(input.cameraDistance, 1, 10) ?? 4.8;
+            const wideAngle = optionalBoolean(input.wideAngle, "wideAngle") ?? false;
+            normalized = {
+                nodeId: requiredString(input.nodeId, "nodeId"),
+                horizontalAngle,
+                pitchAngle,
+                cameraDistance,
+                wideAngle,
+                ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
+            };
+            break;
+        }
+        case "composite_crop_back": {
+            const feather = boundedNumber(input.feather, 0, 0.25) ?? 0.08;
+            normalized = {
+                nodeId: requiredString(input.nodeId, "nodeId"),
+                ...(optionalString(input.targetNodeId) ? { targetNodeId: optionalString(input.targetNodeId) } : {}),
+                feather,
+                ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
             };
             break;
         }
@@ -354,14 +555,14 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
             const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
             const seconds = boundedInteger(input.seconds, -1, 30);
             if (input.model !== undefined) optionalString(input.model);
-            if (input.generateAudio !== undefined && typeof input.generateAudio !== "boolean") throw new Error("generateAudio 必须是布尔值");
+            const generateAudio = optionalBoolean(input.generateAudio, "generateAudio");
             normalized = {
                 prompt: requiredString(input.prompt, "prompt"),
                 ...(sourceNodeIds ? { sourceNodeIds } : {}),
                 ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
                 ...(optionalString(input.size) ? { size: optionalString(input.size) } : {}),
                 ...(seconds !== undefined ? { seconds } : {}),
-                ...(typeof input.generateAudio === "boolean" ? { generateAudio: input.generateAudio } : {}),
+                ...(typeof generateAudio === "boolean" ? { generateAudio } : {}),
             };
             break;
         }
@@ -437,13 +638,41 @@ function canvasAgentToolDefinition(name: string) {
     return name === "read_skill_file" ? CANVAS_AGENT_SKILL_FILE_TOOL : CANVAS_AGENT_TOOLS.find((tool) => tool.function.name === name)!;
 }
 
-export function canvasAgentTurnTools(options: { discovery: boolean; skillFiles: boolean; video?: boolean }) {
+export function canvasAgentTurnTools(options: {
+    discovery: boolean;
+    skillFiles: boolean;
+    video?: boolean;
+    phase?: CanvasAgentPhase;
+    allowMediaInEarlyPhase?: boolean;
+    allowArrange?: boolean;
+}) {
+    const hideMediaTools = Boolean(options.phase && EARLY_PLANNING_PHASES.has(options.phase) && options.allowMediaInEarlyPhase !== true);
+    const baseTools = CANVAS_AGENT_TOOLS.filter((tool) => {
+        if (hideMediaTools && MEDIA_GENERATION_TOOL_NAMES.has(tool.function.name)) return false;
+        if (options.allowArrange === false && tool.function.name === "arrange_nodes") return false;
+        return true;
+    });
     return [
-        ...CANVAS_AGENT_TOOLS,
+        ...baseTools,
         ...(options.discovery ? [CANVAS_AGENT_LOAD_SKILL_TOOL] : []),
         ...(options.skillFiles ? [CANVAS_AGENT_SKILL_FILE_TOOL] : []),
         ...(options.video ? [CANVAS_AGENT_VIDEO_TOOL] : []),
     ];
+}
+
+export function shouldAllowMediaInEarlyPhase(
+    userText: string,
+    options: { manualSkills: boolean; loadedSkillCount: number; hasMediaReferences?: boolean },
+) {
+    if (options.manualSkills || options.loadedSkillCount > 0) return true;
+    const text = userText.trim();
+    if (!text) return false;
+    if (/不要讨论|不用讨论|直接生成|直接出图|直接开始生成|直接做完|先出图|直接换装|直接改图/.test(text)) return true;
+    const multiStageIntent = /故事|剧情|剧本|脚本|宣传片|广告片|短片|多镜头|完整制作|从头开始|分镜头|campaign|战役|方案提案/i.test(text);
+    const directMediaIntent = /生成一张|生成图片|生图|画一张|改图|局部修改|局部编辑|换装|改字|修图|多角度|换角度|换视角|生成视频|文生视频|图生视频|动起来|生成音频|配音|旁白|朗读/.test(text);
+    if (directMediaIntent && !multiStageIntent) return true;
+    if (options.hasMediaReferences && !multiStageIntent && /改|修|换|编辑|生成|放大|裁剪|切图|拼回|角度/.test(text)) return true;
+    return false;
 }
 
 export function canvasAgentActionLabel(action: CanvasAgentAction, catalog?: Array<{ id: string; source?: string; name: string }>) {
@@ -471,6 +700,11 @@ export function canvasAgentActionLabel(action: CanvasAgentAction, catalog?: Arra
         arrange_nodes: "正在整理画布",
         generate_image: "正在创建图片节点",
         edit_image: "正在创建图片编辑节点",
+        split_image: "正在切分图片",
+        upscale_image: "正在放大图片",
+        crop_image: "正在裁剪图片",
+        change_image_angle: "正在生成多角度图",
+        composite_crop_back: "正在羽化拼回原图",
         generate_video: "正在创建视频节点",
         generate_audio: "正在创建音频节点",
         get_media_task_status: "正在读取媒体任务",
@@ -484,11 +718,11 @@ export function canvasAgentActionLabel(action: CanvasAgentAction, catalog?: Arra
 }
 
 export function isCanvasAgentMediaAction(action: CanvasAgentAction) {
-    return action.name === "generate_image" || action.name === "edit_image" || action.name === "generate_video" || action.name === "generate_audio";
+    return action.name === "generate_image" || action.name === "edit_image" || action.name === "change_image_angle" || action.name === "generate_video" || action.name === "generate_audio";
 }
 
 export function userLikelyRequestedCanvasAction(text: string) {
-    return /(?:创建|新增|插入|修改|更新|删除|连接|连线|分组|整理|生成|生图|执行|拆成|拆分|放到画布|开始做|(?:做|制作|添加|补充|移除|去掉).{0,8}(?:视频|音频|配音|旁白))/i.test(text);
+    return /(?:创建|新增|插入|修改|更新|删除|连接|连线|分组|整理|生成|生图|改图|切图|拆图|裁剪|放大|拼回|多角度|换角度|换装|执行|拆成|拆分|放到画布|开始做|(?:做|制作|添加|补充|移除|去掉).{0,8}(?:视频|音频|配音|旁白))/i.test(text);
 }
 
 function extractJsonObject(content: string) {
@@ -560,6 +794,10 @@ function optionalString(value: unknown) {
 
 function stringArray(value: unknown, key = "节点 ID") {
     if (value === undefined) return [];
+    if (typeof value === "string") {
+        const trimmed = value.trim();
+        return trimmed ? [trimmed] : [];
+    }
     if (!Array.isArray(value)) throw new Error(key + " 必须是字符串数组");
     if (value.length > 50) throw new Error("节点 ID 数组最多允许 50 项，请拆分调用");
     return [...new Set(value.map((item) => {
@@ -573,10 +811,28 @@ function optionalStringArray(value: unknown, key: string) {
     return stringArray(value, key);
 }
 
+function coerceNumber(value: unknown) {
+    if (typeof value === "number") return value;
+    if (typeof value === "string" && value.trim()) return Number(value.trim());
+    return Number.NaN;
+}
+
+function optionalBoolean(value: unknown, key: string) {
+    if (value === undefined) return undefined;
+    if (typeof value === "boolean") return value;
+    if (typeof value === "string") {
+        const lower = value.trim().toLowerCase();
+        if (lower === "true") return true;
+        if (lower === "false") return false;
+    }
+    throw new Error(key + " 必须是布尔值");
+}
+
 function positiveNumber(value: unknown) {
     if (value === undefined) return undefined;
-    if (typeof value !== "number" || !Number.isFinite(value) || value < 1) throw new Error("数值必须是大于等于 1 的数字");
-    return value;
+    const number = coerceNumber(value);
+    if (!Number.isFinite(number) || number < 1) throw new Error("数值必须是大于等于 1 的数字");
+    return number;
 }
 
 function boundedInteger(value: unknown, min: number, max: number) {
@@ -587,8 +843,42 @@ function boundedInteger(value: unknown, min: number, max: number) {
 
 function boundedNumber(value: unknown, min: number, max: number) {
     if (value === undefined) return undefined;
-    if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) throw new Error("数值必须在 " + min + " 到 " + max + " 之间");
-    return value;
+    const number = coerceNumber(value);
+    if (!Number.isFinite(number) || number < min || number > max) throw new Error("数值必须在 " + min + " 到 " + max + " 之间");
+    return number;
+}
+
+function parseNormalizedRect(value: unknown, label: string) {
+    if (!isRecord(value)) throw new Error(label + " 必须是包含 x、y、width、height 的对象");
+    const x = boundedNumber(value.x, 0, 1);
+    const y = boundedNumber(value.y, 0, 1);
+    const width = boundedNumber(value.width, 0.01, 1);
+    const height = boundedNumber(value.height, 0.01, 1);
+    if (x === undefined || y === undefined || width === undefined || height === undefined) {
+        throw new Error(label + " 必须提供 0~1 的 x、y、width、height");
+    }
+    return {
+        x,
+        y,
+        width: Math.min(width, Math.max(0.01, 1 - x)),
+        height: Math.min(height, Math.max(0.01, 1 - y)),
+    };
+}
+
+function parseNormalizedLines(value: unknown, key: string) {
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value)) throw new Error(key + " 必须是 0~1 的数字数组");
+    const lines = value.map((item) => {
+        const n = coerceNumber(item);
+        if (!Number.isFinite(n) || n <= 0 || n >= 1) throw new Error(key + " 的分割线必须在 0 到 1 之间");
+        return Number(n.toFixed(4));
+    });
+    return [...new Set(lines)].sort((a, b) => a - b);
+}
+
+function buildUniformLines(count: number) {
+    if (count <= 1) return [];
+    return Array.from({ length: count - 1 }, (_, index) => Number(((index + 1) / count).toFixed(4)));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

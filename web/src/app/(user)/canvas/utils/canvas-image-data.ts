@@ -116,6 +116,106 @@ export async function upscaleDataUrl(dataUrl: string, params: ImageUpscaleParams
     return params.algorithm === "high" ? drawStepUpscale(image, width, height) : drawResize(image, image.width, image.height, width, height, params.algorithm);
 }
 
+export async function compositeCropBackDataUrl(baseDataUrl: string, patchDataUrl: string, rect: ImageCropRect, featherRatio = 0.08) {
+    const [baseImage, patchImage] = await Promise.all([loadImage(baseDataUrl), loadImage(patchDataUrl)]);
+    const canvas = document.createElement("canvas");
+    canvas.width = baseImage.width;
+    canvas.height = baseImage.height;
+    const context = canvas.getContext("2d");
+    if (!context) return baseDataUrl;
+
+    context.drawImage(baseImage, 0, 0);
+
+    const sx = Math.max(0, Math.min(baseImage.width - 1, Math.floor(rect.x * baseImage.width)));
+    const sy = Math.max(0, Math.min(baseImage.height - 1, Math.floor(rect.y * baseImage.height)));
+    const sw = Math.max(1, Math.min(baseImage.width - sx, Math.ceil(rect.width * baseImage.width)));
+    const sh = Math.max(1, Math.min(baseImage.height - sy, Math.ceil(rect.height * baseImage.height)));
+
+    const patchCanvas = document.createElement("canvas");
+    patchCanvas.width = sw;
+    patchCanvas.height = sh;
+    const patchContext = patchCanvas.getContext("2d");
+    if (!patchContext) return baseDataUrl;
+    patchContext.imageSmoothingEnabled = true;
+    patchContext.imageSmoothingQuality = "high";
+    patchContext.drawImage(patchImage, 0, 0, sw, sh);
+
+    const clampedFeather = Math.max(0, Math.min(0.25, featherRatio));
+    const featherPx = Math.floor(Math.min(sw, sh) * clampedFeather);
+    if (featherPx > 1) {
+        applyEdgeFeather(patchContext, sw, sh, featherPx, {
+            left: sx > 0,
+            right: sx + sw < baseImage.width,
+            top: sy > 0,
+            bottom: sy + sh < baseImage.height,
+        });
+    }
+
+    context.drawImage(patchCanvas, sx, sy);
+    return canvas.toDataURL("image/png");
+}
+
+export async function buildRegionMarkedDataUrl(sourceDataUrl: string, region: ImageCropRect) {
+    const image = await loadImage(sourceDataUrl);
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d");
+    if (!context) return sourceDataUrl;
+
+    context.drawImage(image, 0, 0);
+    const rx = Math.max(0, Math.min(image.width - 1, Math.floor(region.x * image.width)));
+    const ry = Math.max(0, Math.min(image.height - 1, Math.floor(region.y * image.height)));
+    const rw = Math.max(2, Math.min(image.width - rx, Math.ceil(region.width * image.width)));
+    const rh = Math.max(2, Math.min(image.height - ry, Math.ceil(region.height * image.height)));
+
+    context.fillStyle = "rgba(37, 99, 235, 0.38)";
+    context.fillRect(rx, ry, rw, rh);
+    context.save();
+    context.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    context.lineWidth = Math.max(2, Math.round(Math.max(image.width, image.height) / 400));
+    context.setLineDash([context.lineWidth * 4, context.lineWidth * 2.5]);
+    context.strokeRect(rx, ry, rw, rh);
+    context.restore();
+    return canvas.toDataURL("image/png");
+}
+
+function applyEdgeFeather(
+    context: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    feather: number,
+    edges: { left: boolean; right: boolean; top: boolean; bottom: boolean },
+) {
+    const mask = document.createElement("canvas");
+    mask.width = width;
+    mask.height = height;
+    const maskCtx = mask.getContext("2d");
+    if (!maskCtx) return;
+
+    maskCtx.fillStyle = "#000";
+    maskCtx.fillRect(0, 0, width, height);
+    maskCtx.globalCompositeOperation = "destination-in";
+
+    const fade = (x0: number, y0: number, x1: number, y1: number, rx: number, ry: number, rw: number, rh: number) => {
+        const grad = maskCtx.createLinearGradient(x0, y0, x1, y1);
+        grad.addColorStop(0, "rgba(0,0,0,0)");
+        grad.addColorStop(1, "rgba(0,0,0,1)");
+        maskCtx.fillStyle = grad;
+        maskCtx.fillRect(rx, ry, rw, rh);
+    };
+
+    if (edges.left) fade(0, 0, feather, 0, 0, 0, feather, height);
+    if (edges.right) fade(width, 0, width - feather, 0, width - feather, 0, feather, height);
+    if (edges.top) fade(0, 0, 0, feather, 0, 0, width, feather);
+    if (edges.bottom) fade(0, height, 0, height - feather, 0, height - feather, width, feather);
+
+    context.save();
+    context.globalCompositeOperation = "destination-in";
+    context.drawImage(mask, 0, 0);
+    context.restore();
+}
+
 export function resolveUpscaleSize(width: number, height: number, targetLongEdge: number) {
     const longEdge = Math.max(1, width, height);
     const target = Math.min(MAX_UPSCALE_LONG_EDGE, Math.max(1, Math.round(targetLongEdge)));

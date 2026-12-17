@@ -2,12 +2,15 @@ import { isGlmTtsModel } from "@/lib/audio-generation";
 import { isGrok2APITtsConfig } from "@/lib/grok-tts";
 import { isGeminiConfig, isGeminiTtsModel } from "@/lib/gemini";
 import { type AiConfig } from "@/stores/use-config-store";
-import { CanvasNodeType, type CanvasAgentState, type CanvasConnection, type CanvasNodeData } from "../types";
+import { CanvasNodeType, type CanvasAgentState, type CanvasConnection, type CanvasCropSource, type CanvasNodeData, type ViewportTransform } from "../types";
 
 export type CanvasAgentContextNode = {
     id: string;
     type: CanvasNodeType;
     title: string;
+    bounds?: { x: number; y: number; w: number; h: number };
+    inViewport?: boolean;
+    cropSource?: CanvasCropSource;
     text?: string;
     mediaUrl?: string;
     hasMedia?: boolean;
@@ -31,6 +34,7 @@ export type CanvasAgentContext = {
     };
     agentState: CanvasAgentState;
     selectedNodeIds: string[];
+    viewport?: { x: number; y: number; width: number; height: number; zoom: number };
     nodes: CanvasAgentContextNode[];
     connections: CanvasConnection[];
     generation: {
@@ -67,6 +71,8 @@ type BuildCanvasAgentContextInput = {
     nodes: CanvasNodeData[];
     connections: CanvasConnection[];
     selectedNodeIds: Iterable<string>;
+    viewport?: ViewportTransform;
+    viewportSize?: { width: number; height: number };
     config: AiConfig;
     autoGenerateMedia: boolean;
     agentState: CanvasAgentState;
@@ -102,6 +108,19 @@ export function buildCanvasAgentContext(input: BuildCanvasAgentContextInput): Ca
     const audioConfig = { ...input.config, model: audioModel, activeChannelId: input.config.audioChannelId || input.config.activeChannelId };
     const grokTts = isGrok2APITtsConfig(audioConfig, audioModel);
 
+    const viewportRect = input.viewport && input.viewportSize
+        ? (() => {
+            const zoom = Math.max(0.05, input.viewport.k || 1);
+            return {
+                x: Math.round(-input.viewport.x / zoom),
+                y: Math.round(-input.viewport.y / zoom),
+                width: Math.round(input.viewportSize.width / zoom),
+                height: Math.round(input.viewportSize.height / zoom),
+                zoom: Number(zoom.toFixed(2)),
+            };
+        })()
+        : undefined;
+
     return {
         project: {
             id: input.projectId,
@@ -111,7 +130,8 @@ export function buildCanvasAgentContext(input: BuildCanvasAgentContextInput): Ca
         },
         agentState: input.agentState,
         selectedNodeIds,
-        nodes: orderedNodes.map(summarizeNode),
+        ...(viewportRect ? { viewport: viewportRect } : {}),
+        nodes: orderedNodes.map((node) => summarizeNode(node, viewportRect)),
         connections: input.connections.filter((connection) => includedIds.has(connection.fromNodeId) && includedIds.has(connection.toNodeId)),
         generation: {
             autoGenerateMedia: input.autoGenerateMedia,
@@ -152,14 +172,26 @@ export function serializeCanvasAgentContext(context: CanvasAgentContext) {
     return JSON.stringify(context);
 }
 
-function summarizeNode(node: CanvasNodeData): CanvasAgentContextNode {
+function summarizeNode(node: CanvasNodeData, viewport?: { x: number; y: number; width: number; height: number }): CanvasAgentContextNode {
     const content = node.metadata?.content || "";
     const isText = node.type === CanvasNodeType.Text;
     const mediaUrl = !isText && content && !content.startsWith("data:") ? content : undefined;
+    const bounds = {
+        x: Math.round(node.position.x),
+        y: Math.round(node.position.y),
+        w: Math.round(node.width),
+        h: Math.round(node.height),
+    };
+    const inViewport = viewport
+        ? bounds.x + bounds.w >= viewport.x && bounds.x <= viewport.x + viewport.width && bounds.y + bounds.h >= viewport.y && bounds.y <= viewport.y + viewport.height
+        : undefined;
     return {
         id: node.id,
         type: node.type,
         title: node.title,
+        bounds,
+        ...(inViewport !== undefined ? { inViewport } : {}),
+        ...(node.metadata?.cropSource ? { cropSource: node.metadata.cropSource } : {}),
         text: isText && content ? content.slice(0, MAX_TEXT_LENGTH) : undefined,
         mediaUrl,
         hasMedia: !isText ? Boolean(content) : undefined,

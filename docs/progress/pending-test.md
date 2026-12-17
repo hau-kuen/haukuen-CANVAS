@@ -5,6 +5,14 @@ description: 当前版本已实现但仍需人工验证的变更项
 
 # 待测试
 
+## 画布 Agent 阶段一升级（稳态控制层 + 双入口图像工具 + 空间感知）
+
+- **按阶段物理屏蔽工具**：在空画布发起多阶段项目（如“帮我策划一个 30 秒运动品牌宣传片”）时，`intake`/`concept`/`script`/`breakdown` 阶段不会暴露生图/视频/音频工具，模型不能偷跑生图；而直接要求一次性生图、换装、改图或手动选中 Skill 时，生图工具自动放行。用户未要求整理画布时，不再暴露 `arrange_nodes`。
+- **温和参数容错与补齐**：DeepSeek 等模型误传 `snake_case` 参数（如 `node_id`、`source_node_ids`、`edit_mode`）、数字/布尔字符串或单字符串数组时自动规范化，不再整批打回重试。
+- **画布工具双入口接入 Agent**：Agent 可直接调用 `split_image`（宫格切图并可选自动归组）、`upscale_image`（2K/4K 插值放大）、`crop_image`（按归一化区域裁剪并记录 `cropSource`）、`change_image_angle`（AI 多角度生成）、`composite_crop_back`（局部修复图羽化拼回原图），以及 `edit_image` 的 `editMode`（`touch_edit` / `text_edit` / `clothing_swap`）+ `targetHint` + 可选归一化 `region` 蓝框局部编辑。
+- **局部裁切 → 修复 → 羽化拼回原图**：手动或 Agent 裁剪图片后会记录 `cropSource`（并在后续编辑、局部遮罩修改、放大时自动继承），在图片节点悬浮工具栏可直接点「拼回原图」，按原裁切区域加羽化边缘拼回原主图并建立来源连线。
+- **空间布局感知**：`CanvasAgentContext` 附带每个节点的真实 `bounds (x/y/w/h)`、`inViewport` 与当前 `viewport` 视野（纯文本 DeepSeek 可直接理解节点排版与相对位置）；选用支持视觉输入的文本模型时，还会自动附带一张轻量画布视口布局示意图。
+
 ## 画布 Agent 按需加载 Skill
 
 - 输入框没有手动选择 Skill 时，助手应能自己发现系统 Skill 和用户自定义 Skill。状态行显示「正在加载 Skill「名称」」，然后再按该 Skill 写提示词和执行。目录只含名称和简短说明，不把全部正文预先塞进提示词。

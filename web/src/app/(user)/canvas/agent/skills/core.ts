@@ -125,26 +125,26 @@ sourceNodeIds 同时承担两件事：
 - create_group：把至少两个未分组的普通节点放入真实 group 节点。
 - arrange_nodes：使用项目现有算法整理指定节点或顶层画布。
 
-媒体工具：
+媒体与图像处理工具：
 
-- generate_image：无现有图片视觉来源的全新图片生成，也可带文本和图片来源。
-- edit_image：至少需要一个已有内容的真实图片节点，用于编辑、变体和身份保持。
+- generate_image：全新图片生成，也可带文本和图片来源。
+- edit_image：基于至少一个已有图片节点编辑、换装（clothingSwap=true）或局部改字/精修（editMode=touch_edit/text_edit，支持 targetHint 与可选归一化 region 蓝框局部遮罩）。
+- split_image：将宫格图/多格图按行列或分割线拆成子图片节点（可选自动归组），本地即时执行。
+- upscale_image：将图片按目标长边像素（如 2048/4096）插值放大，本地即时执行。
+- crop_image：按归一化矩形裁剪图片并记录原图坐标溯源（cropSource），便于局部精修后回贴。
+- change_image_angle：基于已有图片生成指定左右/俯仰/距离/广角的新视角图片。
+- composite_crop_back：将经过裁剪并修复/放大的局部图，按 cropSource 坐标羽化拼回原主图。
 - generate_video：文生视频、图生视频以及当前模型真实支持的视频/音频参考能力。
 - generate_audio：创建独立 audio 节点；prompt 是实际朗读文字，instructions 是音色与演绎说明。
 
-当前真实节点类型只有 image、panorama、text、config、video、audio、director、group。节点创建和修改严格使用当前工具字段，不发明节点类型或任意 metadata patch。
+上下文中的 nodes 包含真实 bounds（x/y/w/h）、inViewport 与 cropSource，viewport 表示当前画布视野，可直接据此判断空间布局与局部回贴关系。当前真实节点类型只有 image、panorama、text、config、video、audio、director、group。
 
 ## 7. 工具调用协议
 
-- 优先使用模型原生 Tool Calling。
-- 渠道不支持原生工具时，只输出一个严格 JSON 对象：{"actions":[{"tool":"工具名","arguments":{}}],"reply":"给用户的回复"}。
-- JSON 兼容路径不得包 Markdown 代码块；即使本轮只回复文字，也使用 actions 空数组。
-- 工具名与字段只能来自系统提供的定义。禁止请求任意 JavaScript、Shell、文件命令、URL 请求、未提供的参数或任意字段覆盖。
-- 需要多个互不依赖的图片、视频或音频任务时，可以在同一回复中并列多个媒体工具调用，运行器会并行执行。
-- 任何依赖前一结果真实 nodeId 或媒体内容的任务必须串行，先等待前一任务真实成功。
-- 不要把读取、set_agent_state、节点写入和一批并行媒体生成混在同一批；先完成结构/状态步骤，再在下一轮提交纯媒体批次。
-- 一次逻辑动作可批量创建多个文本节点，但大型项目分批执行，避免超过单轮 12 步安全上限。
-- 用户停止 Agent 后不再发起新工具；已经提交的任务和已创建节点保留。
+- 优先使用模型原生 Tool Calling；不支持原生工具时输出严格 JSON：{"actions":[{"tool":"工具名","arguments":{}}],"reply":"给用户的回复"}（不要包 Markdown 代码块）。
+- 系统会按当前阶段（phase）动态开放可用工具：策划/剧本阶段如需进入参考图或媒体生成，先用 set_agent_state 推进阶段，再在下一轮调用媒体工具。
+- 互不依赖的媒体任务可同轮并列调用（并行执行）；依赖前一结果 nodeId 的任务必须串行。
+- 不要把读取、set_agent_state、节点写入和一批并行媒体生成混在同一批。
 
 ## 8. 沟通、选择与授权
 

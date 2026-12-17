@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { Download, Ellipsis, Image as ImageIcon, Info, MessageSquare, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Star, Tag, Trash2, Upload, Video } from "lucide-react";
+import { Download, Ellipsis, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Star, Tag, Trash2, Upload, Video } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
@@ -33,6 +33,7 @@ type CanvasNodeHoverToolbarProps = {
     onUploadImageToCloud: (node: CanvasNodeData) => void;
     onMaskEdit: (node: CanvasNodeData) => void;
     onCrop: (node: CanvasNodeData) => void;
+    onCompositeBack?: (node: CanvasNodeData) => void;
     onSplit: (node: CanvasNodeData) => void;
     onUpscale: (node: CanvasNodeData) => void;
     onSuperResolve: (node: CanvasNodeData) => void;
@@ -74,6 +75,7 @@ export function CanvasNodeHoverToolbar({
     onUploadImageToCloud,
     onMaskEdit,
     onCrop,
+    onCompositeBack,
     onSplit,
     onUpscale,
     onSuperResolve,
@@ -193,7 +195,21 @@ export function CanvasNodeHoverToolbar({
         ...(hasImage ? imageTools.map((tool) => ({ id: tool.id, title: tool.title, label: tool.label, icon: tool.icon, active: tool.active, onClick: tool.onClick })) : []),
     ];
     const imageToolOrder: ImageQuickToolId[] = ["tag", "saveAsset", "split", "maskEdit", "crop", "download", "view"];
-    const toolbarTools = hasImage ? imageToolOrder.filter((id) => quickImageToolIdSet.has(id)).map((id) => nodeToolbarTools.find((tool) => tool.id === id)).filter((tool): tool is ToolbarTool => Boolean(tool)) : [...baseToolbarTools, ...nodeToolbarTools];
+    const compositeBackTool: ToolbarTool | null = hasImage && node.metadata?.cropSource && onCompositeBack
+        ? {
+            id: "compositeBack",
+            title: "按原裁切区域将局部修复结果羽化拼回原图",
+            label: "拼回原图",
+            icon: <Layers className="size-4" />,
+            onClick: () => onCompositeBack(node),
+        }
+        : null;
+    const toolbarTools = hasImage
+        ? [
+            ...(compositeBackTool ? [compositeBackTool] : []),
+            ...imageToolOrder.filter((id) => quickImageToolIdSet.has(id)).map((id) => nodeToolbarTools.find((tool) => tool.id === id)).filter((tool): tool is ToolbarTool => Boolean(tool)),
+        ]
+        : [...baseToolbarTools, ...nodeToolbarTools];
     const selectableImageToolbarTools = [...baseToolbarTools, ...nodeToolbarTools].filter((tool) => tool.id !== "retry" && tool.id !== "uploadImageToCloud") as ImageToolbarSettingsTool[];
 
     const closeImageToolSettings = () => {

@@ -5,7 +5,8 @@ import type { ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { useParams } from "next/navigation";
 import { Tooltip } from "antd";
-import { ChevronRight, Image as ImageIcon, ImageOff, Maximize2, Music2, Pause, Play, RefreshCw, Star, Video } from "lucide-react";
+import { ChevronRight, Image as ImageIcon, ImageOff, Maximize2, Music2, Pause, Pin, Play, RefreshCw, Star, Video } from "lucide-react";
+import { QA_VERDICT_META } from "@/services/api/canvas-qa";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { pickImageSource } from "@/lib/image-thumbnail";
@@ -57,6 +58,7 @@ type CanvasNodeProps = {
     onConvertDraft?: (node: CanvasNodeData) => Promise<void>;
     isConvertingDraft?: boolean;
     onViewImage?: (node: CanvasNodeData) => void;
+    onOpenQaReview?: (node: CanvasNodeData) => void;
     onSelectReference?: (nodeId: string) => void;
     onContextMenu: (event: React.MouseEvent, nodeId: string) => void;
 };
@@ -124,6 +126,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onConvertDraft,
     isConvertingDraft,
     onViewImage,
+    onOpenQaReview,
     onSelectReference,
     onContextMenu,
 }: CanvasNodeProps) {
@@ -346,15 +349,16 @@ export const CanvasNode = React.memo(function CanvasNode({
                 ) : (
                     <button
                         type="button"
-                        className="block max-w-full truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium opacity-75 transition hover:border-current hover:opacity-100"
+                        className="inline-flex max-w-full items-center gap-1 truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium opacity-75 transition hover:border-current hover:opacity-100"
                         style={{ color: theme.node.text }}
-                        title="双击修改节点名称"
+                        title={data.metadata?.pinned ? "已锁定位置（双击修改节点名称）" : "双击修改节点名称"}
                         onDoubleClick={(event) => {
                             event.stopPropagation();
                             setIsEditingTitle(true);
                         }}
                     >
-                        {data.title || "未命名节点"}
+                        {data.metadata?.pinned ? <Pin className="size-3 shrink-0 opacity-85" /> : null}
+                        <span className="truncate">{data.title || "未命名节点"}</span>
                     </button>
                 )}
             </div> : null}
@@ -440,6 +444,27 @@ export const CanvasNode = React.memo(function CanvasNode({
 
                 {showImageInfo && hasImageContent ? <ImageInfoBar node={data} /> : null}
 
+                {hasImageContent && data.metadata?.qaReview && !referenceSelectionState ? (() => {
+                    const meta = QA_VERDICT_META[data.metadata.qaReview.verdict];
+                    return (
+                        <Tooltip title={`${meta.label}：${data.metadata.qaReview.summary}`}>
+                            <button
+                                type="button"
+                                className="absolute right-2.5 top-2.5 z-[66] cursor-pointer rounded-full border px-2 py-0.5 text-[11px] font-medium shadow-sm backdrop-blur transition hover:scale-105"
+                                style={{ background: meta.bg, borderColor: meta.border, color: meta.color }}
+                                onMouseDown={(event) => event.stopPropagation()}
+                                onPointerDown={(event) => event.stopPropagation()}
+                                onClick={(event) => {
+                                    event.stopPropagation();
+                                    onOpenQaReview?.(data);
+                                }}
+                            >
+                                {meta.label}
+                            </button>
+                        </Tooltip>
+                    );
+                })() : null}
+
                 {!isGroup && !hasImageContent && !hasVideoContent && !hasAudioContent ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12" style={{ background: `linear-gradient(to top, ${theme.canvas.background}66, transparent)` }} /> : null}
 
                 {referenceSelectionState && (referenceSelectionState !== "available" || hovered) ? (
@@ -448,10 +473,10 @@ export const CanvasNode = React.memo(function CanvasNode({
                     </div>
                 ) : null}
 
-                {!referenceSelectionState ? <ResizeHandle corner="top-left" onMouseDown={handleResizeMouseDown} /> : null}
-                {!referenceSelectionState ? <ResizeHandle corner="top-right" onMouseDown={handleResizeMouseDown} /> : null}
-                {!referenceSelectionState ? <ResizeHandle corner="bottom-left" onMouseDown={handleResizeMouseDown} /> : null}
-                {!referenceSelectionState ? <ResizeHandle corner="bottom-right" onMouseDown={handleResizeMouseDown} /> : null}
+                {!referenceSelectionState && !data.metadata?.pinned ? <ResizeHandle corner="top-left" onMouseDown={handleResizeMouseDown} /> : null}
+                {!referenceSelectionState && !data.metadata?.pinned ? <ResizeHandle corner="top-right" onMouseDown={handleResizeMouseDown} /> : null}
+                {!referenceSelectionState && !data.metadata?.pinned ? <ResizeHandle corner="bottom-left" onMouseDown={handleResizeMouseDown} /> : null}
+                {!referenceSelectionState && !data.metadata?.pinned ? <ResizeHandle corner="bottom-right" onMouseDown={handleResizeMouseDown} /> : null}
             </div>
 
             {!referenceSelectionState && !isGroup ? (

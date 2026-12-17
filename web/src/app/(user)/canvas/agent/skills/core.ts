@@ -123,7 +123,10 @@ sourceNodeIds 同时承担两件事：
 - delete_node：删除节点并走现有连线、任务和媒体清理；只有用户明确要求删除时使用。
 - create_connection、delete_connection：创建或删除真实连线。
 - create_group：把至少两个未分组的普通节点放入真实 group 节点。
-- arrange_nodes：使用项目现有算法整理指定节点或顶层画布。
+- arrange_nodes：使用项目现有算法整理指定节点或顶层画布（已 pinned 锁定节点自动跳过）。
+- pin_node：锁定或解锁节点/分组，保护资产包不被误拖或误删。
+- apply_campaign_template：在画布一键生成 5 列运动鞋服 Campaign 交付标准模板（含默认锁定的 Global Pack 与 SKU Pack）。
+- qa_inspect_image：调用视觉质检模型执行三层交付质检（整体 → 局部 → 色彩），并把红/黄/蓝/绿判定标签贴到节点角标。
 
 媒体与图像处理工具：
 

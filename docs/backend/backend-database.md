@@ -486,3 +486,24 @@ RunningHub/ComfyUI 不加入上述普通模型筛选：系统工作流公开列�
 | `admin_adjust` | 后台手动调整 |
 | `ai_consume` | 调用后端模型接口消费 |
 | `ai_refund` | 后端模型接口调用失败返还 |
+
+### bug_reports
+
+用户一键报错与程序自检记录表。支持登录用户与未登录本地用户提交；提交后落库留底，并按环境变量配置自动推送至开发者邮箱（SMTP）或群机器人 Webhook（飞书/钉钉/企业微信/通用）。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 主键，格式 `bug_...` |
+| `user_id` | string | 提交人用户 ID，未登录为空 |
+| `user_display_name` | string | 提交人显示名 |
+| `contact` | string | 可选联系方式 |
+| `category` | string | 问题分类（`canvas`/`agent`/`model`/`ui`/`other`） |
+| `title` | string | 一句话标题 |
+| `description` | text | 用户描述的现象与复现步骤（已脱敏） |
+| `diagnosis` | text | 程序自动自检定位摘要 |
+| `diagnostics_json` | text | 脱敏后的前端与画布诊断 JSON |
+| `app_version` | string | 上报时的应用版本号 |
+| `page_url` | string | 发生问题的脱敏页面地址 |
+| `notify_status` | string | 推送状态（`saved_only` / `webhook:sent` / `email:sent` 等） |
+| `status` | string | 处理状态（默认 `open`） |
+| `created_at` | string | 创建时间 |

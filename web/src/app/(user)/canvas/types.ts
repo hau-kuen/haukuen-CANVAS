@@ -37,6 +37,25 @@ export type CanvasCropSource = {
     rect: { x: number; y: number; width: number; height: number };
 };
 
+export type CanvasNodeQaVerdict = "reject_base" | "fix_local" | "fix_color" | "pass";
+
+export type CanvasNodeQaReview = {
+    verdict: CanvasNodeQaVerdict;
+    summary: string;
+    issues: string[];
+    nextAction: string;
+    checkedAt: string;
+    model?: string;
+};
+
+export type CanvasNodeInputSnapshot = {
+    capturedAt: number;
+    prompt?: string;
+    model?: string;
+    referenceNodeIds?: string[];
+    cropRect?: { x: number; y: number; width: number; height: number };
+};
+
 export type CanvasNodeMetadata = {
     content?: string;
     groupId?: string;
@@ -124,6 +143,9 @@ export type CanvasNodeMetadata = {
     panoramaProjection?: "equirectangular";
     directorProject?: unknown;
     cropSource?: CanvasCropSource;
+    pinned?: boolean;
+    qaReview?: CanvasNodeQaReview;
+    inputSnapshot?: CanvasNodeInputSnapshot;
 };
 
 export type CanvasDirectorPanorama = {
@@ -229,6 +251,8 @@ export type CanvasAgentConfig = {
     textStreaming?: boolean;
     textReasoningEnabled?: boolean;
     autoGenerateMedia: boolean;
+    visionModel?: string;
+    visionChannelId?: string;
     imageQuality: string;
     imageSize: string;
     videoQuality: string;

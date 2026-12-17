@@ -16,6 +16,8 @@ func New() *gin.Engine {
 	api.GET("/health", func(c *gin.Context) {
 		c.String(http.StatusOK, "ok")
 	})
+	api.GET("/bug-reports/diagnostics", middleware.OptionalAuth, gin.WrapF(handler.BugReportDiagnostics))
+	api.POST("/bug-reports", middleware.OptionalAuth, gin.WrapF(handler.SubmitBugReport))
 	api.POST("/auth/register", gin.WrapF(handler.Register))
 	api.POST("/auth/login", gin.WrapF(handler.Login))
 	api.POST("/auth/auto-login", gin.WrapF(handler.AutoLogin))
@@ -163,6 +165,10 @@ func New() *gin.Engine {
 	})
 	admin.GET("/ai-logs", gin.WrapF(handler.AdminAICallLogs))
 	admin.DELETE("/ai-logs", gin.WrapF(handler.AdminDeleteAICallLogs))
+	admin.GET("/bug-reports", gin.WrapF(handler.AdminBugReports))
+	admin.DELETE("/bug-reports/:id", func(c *gin.Context) {
+		handler.AdminDeleteBugReport(c.Writer, c.Request, c.Param("id"))
+	})
 	admin.GET("/settings", gin.WrapF(handler.AdminSettings))
 	admin.POST("/settings", gin.WrapF(handler.AdminSaveSettings))
 	admin.POST("/settings/channel-models", gin.WrapF(handler.AdminChannelModels))

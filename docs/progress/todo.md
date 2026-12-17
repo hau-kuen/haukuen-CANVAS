@@ -9,8 +9,8 @@ description: 当前项目后续值得处理的事项
 
 ## 画布 Agent 三阶段升级路线（进行中）
 
-- **阶段 1（已完成，见 `pending-test.md`）**：按阶段物理屏蔽工具 + 温和参数补齐 + 精简核心规则；空间坐标/视口布局感知；Agent 与画布双入口接入 `split_image` / `upscale_image` / `crop_image` / `change_image_angle` / `composite_crop_back` 及局部裁切羽化拼回主图。
-- **阶段 2（待开发）**：落地 `sport-concept-diverge` 与 `sport-qa-gate` 两枚核心 Skill；节点悬浮栏与 Agent 双入口「QA 快检」（含红/黄/蓝/绿状态角标 + 独立视觉质检模型配置）；Campaign 5 列标准模板与节点 `pinned` 锁定 + 并行输入快照加固。
+- **阶段 1（已完成并验收通过，见 `pending-test.md`）**：按阶段物理屏蔽工具 + 温和参数补齐 + 精简核心规则；空间坐标/视口布局感知；Agent 与画布双入口接入 `split_image` / `upscale_image` / `crop_image` / `change_image_angle` / `composite_crop_back` 及局部裁切羽化拼回主图。
+- **阶段 2 + BUG 一键报错（已完成，见 `pending-test.md`）**：落地 `sport-concept-diverge` 与 `sport-qa-gate` 两枚核心 Skill；节点悬浮栏与 Agent 双入口「QA 快检」（含红/黄/蓝/绿状态角标 + 独立视觉质检模型配置）；Campaign 5 列标准模板与节点 `pinned` 锁定 + 并行输入快照加固；全栈 BUG 一键报错（前端脱敏异常采集 + 程序自检定位 + `bug_reports` 落库 + SMTP 邮件/飞书/钉钉/企业微信 Webhook 回传 + 前端复制/下载/`mailto:` 兜底）。
 - **阶段 3（待开发）**：非破坏性调色节点（`Color Grade & Look` + `.cube` 3D LUT + 主体保护画笔 + 同组 `Reference Look` 同步）；Go 后端 + 前端 `user_memories` / `brand_kits`（含未登录本地兜底）与 `deconstruct_reference` 阅片拆解。
 
 街拍穿搭这一轮里，授权上传时序、未完成 Soul ID、升级误恢复已删 Skill、强度被改成 1，都已改完。还需要人工点选确认的步骤记在待测试，这里不另开开发待办。

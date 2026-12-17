@@ -96,6 +96,7 @@ func DB() (*gorm.DB, error) {
 			&model.CanvasProject{},
 			&model.ComfyBridge{},
 			&model.ComfyBridgeRequest{},
+			&model.BugReport{},
 		)
 	})
 	return db, dbErr

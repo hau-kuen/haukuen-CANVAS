@@ -21,12 +21,15 @@ import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
+import { BugReportModal } from "@/components/layout/bug-report-modal";
+import { inspectCanvasImageQa, QA_VERDICT_META } from "@/services/api/canvas-qa";
 import { isKIEKlingV3Config, kieKlingOmniVariant } from "@/components/video-settings-panel";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { buildRegionMarkedDataUrl, compositeCropBackDataUrl, cropDataUrl, splitDataUrl, upscaleDataUrl } from "../utils/canvas-image-data";
 import { renderCanvasViewportSnapshot } from "../utils/canvas-viewport-snapshot";
+import { buildCampaignTemplateNodes } from "../utils/canvas-campaign-template";
 import { fitNodeSize, nodeSizeFromRatio } from "../utils/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "../utils/canvas-video-frame";
 import { PANORAMA_IMAGE_SIZE, PANORAMA_NODE_SIZE, buildPanoramaPrompt, isCanvasImageNodeType, isPanoramaNodeType } from "../utils/canvas-panorama";
@@ -442,6 +445,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
     const [alignmentGuides, setAlignmentGuides] = useState<CanvasAlignmentGuides>({});
     const [referencePickerNodeId, setReferencePickerNodeId] = useState<string | null>(null);
+    const [qaModalNodeId, setQaModalNodeId] = useState<string | null>(null);
+    const [bugReportOpen, setBugReportOpen] = useState(false);
     const [canvasNow, setCanvasNow] = useState(Date.now());
     const resolvedAgentConfig = useMemo<CanvasAgentConfig>(
         () => {
@@ -1281,11 +1286,25 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     );
 
     const deleteNodes = useCallback(
-        (ids: Set<string>) => {
+        (ids: Set<string>, options?: { force?: boolean }) => {
             if (!ids.size) return;
-            const allIds = new Set(ids);
+            const pinnedBlocked: string[] = [];
+            const deletableIds = new Set<string>();
+            ids.forEach((id) => {
+                const target = nodesRef.current.find((node) => node.id === id);
+                if (!options?.force && target?.metadata?.pinned) {
+                    pinnedBlocked.push(target.title || id);
+                } else {
+                    deletableIds.add(id);
+                }
+            });
+            if (pinnedBlocked.length) {
+                message.warning(`已跳过 ${pinnedBlocked.length} 个锁定节点，请先解锁后再删除`);
+            }
+            if (!deletableIds.size) return;
+            const allIds = new Set(deletableIds);
             nodesRef.current.forEach((node) => {
-                if (ids.has(node.id)) node.metadata?.batchChildIds?.forEach((childId) => allIds.add(childId));
+                if (deletableIds.has(node.id)) node.metadata?.batchChildIds?.forEach((childId) => allIds.add(childId));
             });
             nodesRef.current.forEach((node) => {
                 if (node.metadata?.isBatchRoot && node.metadata?.batchChildIds) {
@@ -1714,16 +1733,21 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
 
         setSelectedNodeIds(nextSelected);
         setToolbarNodeId(nextSelected.size === 1 && nextSelected.has(nodeId) ? nodeId : null);
-        const dragIds = new Set(nextSelected);
+        const dragIds = new Set<string>();
+        nextSelected.forEach((id) => {
+            const node = currentNodes.find((item) => item.id === id);
+            if (!node?.metadata?.pinned) dragIds.add(id);
+        });
         currentNodes.forEach((node) => {
-            if (!nextSelected.has(node.id)) return;
+            if (!dragIds.has(node.id)) return;
             node.metadata?.batchChildIds?.forEach((childId) => dragIds.add(childId));
             if (node.type === CanvasNodeType.Group) {
                 currentNodes.forEach((child) => {
-                    if (child.metadata?.groupId === node.id) dragIds.add(child.id);
+                    if (child.metadata?.groupId === node.id && !child.metadata?.pinned) dragIds.add(child.id);
                 });
             }
         });
+        if (!dragIds.size) return;
         dragRef.current = {
             isDraggingNode: true,
             hasMoved: false,
@@ -2897,6 +2921,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 ...imageMetadata(image),
                 prompt: node.metadata?.prompt,
                 cropSource,
+                inputSnapshot: { capturedAt: Date.now(), referenceNodeIds: [node.id], cropRect: crop },
             },
         };
         setNodes((prev) => {
@@ -3119,6 +3144,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     status: shouldSubmit ? NODE_STATUS_LOADING : "idle",
                     ...(clientTaskId ? { startedAt: Date.now(), progress: 0, clientTaskId, imageTaskId: clientTaskId } : {}),
                     ...(node.metadata?.cropSource ? { cropSource: node.metadata.cropSource } : {}),
+                    inputSnapshot: { capturedAt: Date.now(), prompt, model: generationConfig.model, referenceNodeIds: [node.id] },
                     ...generationMetadata,
                 },
             };
@@ -3249,6 +3275,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     prompt,
                     status: shouldSubmit ? NODE_STATUS_LOADING : "idle",
                     ...(clientTaskId ? { clientTaskId, imageTaskId: clientTaskId, startedAt, progress: 0 } : {}),
+                    inputSnapshot: { capturedAt: startedAt, prompt, model: generationConfig.model, referenceNodeIds: [node.id] },
                     ...generationMetadata,
                 },
             };
@@ -4106,6 +4133,98 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         [effectiveConfig, openConfigDialog, isNodeTaskActive, submitNodeTask, handleStopNode],
     );
 
+    const toggleNodePinned = useCallback((nodeId: string, explicitPinned?: boolean) => {
+        const target = nodesRef.current.find((item) => item.id === nodeId);
+        if (!target) return null;
+        const nextPinned = explicitPinned ?? !target.metadata?.pinned;
+        const affectedIds = new Set<string>([nodeId]);
+        if (target.type === CanvasNodeType.Group) {
+            nodesRef.current.forEach((child) => {
+                if (child.metadata?.groupId === nodeId) affectedIds.add(child.id);
+            });
+        }
+        const nextNodes = nodesRef.current.map((item) =>
+            affectedIds.has(item.id)
+                ? { ...item, metadata: { ...item.metadata, pinned: nextPinned } }
+                : item,
+        );
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+        return { nodeId, pinned: nextPinned, affectedNodeIds: Array.from(affectedIds) };
+    }, []);
+
+    const applyCampaignTemplate = useCallback((campaignTitle?: string, options?: { silent?: boolean }) => {
+        const created = buildCampaignTemplateNodes(getCanvasCenter(), campaignTitle || currentProject?.title || "运动鞋服 Campaign");
+        const nextNodes = [...nodesRef.current, ...created];
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+        setSelectedNodeIds(new Set([created[0].id]));
+        if (!options?.silent) message.success("已插入 5 列 Campaign 交付标准模板（资产包默认已锁定）");
+        return { ok: true, createdNodeIds: created.map((item) => item.id), count: created.length } satisfies CanvasAgentToolResult;
+    }, [currentProject?.title, getCanvasCenter, message]);
+
+    const qaInspectImageNode = useCallback(async (node: CanvasNodeData, options?: { focus?: string; referenceNodeIds?: string[]; silent?: boolean }) => {
+        if (!isCanvasImageNodeType(node.type) || !node.metadata?.content) {
+            if (!options?.silent) message.warning("请选择已有图片内容的节点执行 QA 快检");
+            return { ok: false, code: "image_reference_required", message: "QA 快检需要已有图片内容的节点" } satisfies CanvasAgentToolResult;
+        }
+        const qaModel = (resolvedAgentConfig.visionModel || agentEffectiveConfig.textModel || agentEffectiveConfig.model || "").trim();
+        const qaChannelId = resolvedAgentConfig.visionModel
+            ? (resolvedAgentConfig.visionChannelId || agentEffectiveConfig.textChannelId || agentEffectiveConfig.activeChannelId)
+            : (agentEffectiveConfig.textChannelId || agentEffectiveConfig.activeChannelId);
+        const qaConfig = {
+            ...agentEffectiveConfig,
+            model: qaModel,
+            textModel: qaModel,
+            textChannelId: qaChannelId,
+            activeChannelId: qaChannelId,
+            apiMode: resolvedAgentConfig.textApiMode,
+        };
+        if (!qaModel || !isAiConfigReady(qaConfig, qaModel)) {
+            if (!options?.silent) message.error("视觉质检模型未配置完成，请在 Agent 设置中指定支持看图的模型");
+            return { ok: false, code: "model_not_configured", message: "视觉质检模型未配置完成，请在 Agent 设置中指定支持视觉输入的模型" } satisfies CanvasAgentToolResult;
+        }
+
+        const upstreamIds = options?.referenceNodeIds?.length
+            ? options.referenceNodeIds
+            : connectionsRef.current.filter((conn) => conn.toNodeId === node.id).map((conn) => conn.fromNodeId);
+        const upstreamNodes = upstreamIds.map((id) => nodesRef.current.find((item) => item.id === id)).filter((item): item is CanvasNodeData => Boolean(item));
+        const referenceUrls = upstreamNodes
+            .filter((item) => isCanvasImageNodeType(item.type) && Boolean(item.metadata?.content))
+            .map((item) => item.metadata!.content as string);
+        const activeChat = chatSessions.find((session) => session.id === activeChatId);
+        const brief = activeChat?.agentState?.brief || upstreamNodes.find((item) => item.type === CanvasNodeType.Text)?.metadata?.content || "";
+
+        const hideLoading = options?.silent ? undefined : message.loading("正在执行三层 QA 视觉快检...", 0);
+        try {
+            const qaReview = await inspectCanvasImageQa({
+                config: qaConfig,
+                imageUrl: node.metadata.content,
+                referenceUrls,
+                brief,
+                focus: options?.focus,
+            });
+            const nextNodes = nodesRef.current.map((item) =>
+                item.id === node.id ? { ...item, metadata: { ...item.metadata, qaReview } } : item,
+            );
+            nodesRef.current = nextNodes;
+            setNodes(nextNodes);
+            if (!options?.silent) {
+                const label = QA_VERDICT_META[qaReview.verdict].label;
+                if (qaReview.verdict === "pass") message.success(`QA 快检：${label}`);
+                else message.warning(`QA 快检：${label} — ${qaReview.summary}`);
+                setQaModalNodeId(node.id);
+            }
+            return { ok: true, nodeId: node.id, qaReview } satisfies CanvasAgentToolResult;
+        } catch (error) {
+            const errMsg = error instanceof Error ? error.message : "QA 快检失败";
+            if (!options?.silent) message.error(errMsg);
+            return { ok: false, code: "qa_failed", message: errMsg } satisfies CanvasAgentToolResult;
+        } finally {
+            hideLoading?.();
+        }
+    }, [activeChatId, agentEffectiveConfig, chatSessions, isAiConfigReady, message, resolvedAgentConfig.textApiMode, resolvedAgentConfig.visionChannelId, resolvedAgentConfig.visionModel]);
+
     const getCanvasAgentContext = useCallback(
         (agentState: CanvasAgentState) =>
             buildCanvasAgentContext({
@@ -4206,7 +4325,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 };
             };
 
-            const isAgentWriteAction = action.name === "generate_image" || action.name === "edit_image" || action.name === "split_image" || action.name === "upscale_image" || action.name === "crop_image" || action.name === "change_image_angle" || action.name === "composite_crop_back" || action.name === "generate_video" || action.name === "generate_audio" || action.name === "create_text_node" || action.name === "update_text_node" || action.name === "update_node" || action.name === "delete_node" || action.name === "create_connection" || action.name === "delete_connection" || action.name === "create_group" || action.name === "arrange_nodes";
+            const isAgentWriteAction = action.name === "generate_image" || action.name === "edit_image" || action.name === "split_image" || action.name === "upscale_image" || action.name === "crop_image" || action.name === "change_image_angle" || action.name === "composite_crop_back" || action.name === "pin_node" || action.name === "apply_campaign_template" || action.name === "generate_video" || action.name === "generate_audio" || action.name === "create_text_node" || action.name === "update_text_node" || action.name === "update_node" || action.name === "delete_node" || action.name === "create_connection" || action.name === "delete_connection" || action.name === "create_group" || action.name === "arrange_nodes";
             const autoTitlePending = useCanvasStore.getState().projects.find((project) => project.id === projectId)?.autoTitlePending === true;
             if (autoTitlePending && action.name !== "create_primary_script_node" && isAgentWriteAction) {
                 updateProject(projectId, { autoTitlePending: false });
@@ -4434,10 +4553,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     const requestedIds = stringValues("nodeIds");
                     const missingNodeId = validateNodeIds(requestedIds);
                     if (missingNodeId) return missingNodeResult(missingNodeId);
-                    const targetNodes = requestedIds.length
+                    const targetNodes = (requestedIds.length
                         ? requestedIds.map((nodeId) => getNode(nodeId)!)
-                        : nodesRef.current.filter((node) => !node.metadata?.groupId && !node.metadata?.batchRootId);
-                    if (!targetNodes.length) return { ok: true, arrangedNodeIds: [] };
+                        : nodesRef.current.filter((node) => !node.metadata?.groupId && !node.metadata?.batchRootId)
+                    ).filter((node) => !node.metadata?.pinned);
+                    if (!targetNodes.length) return { ok: true, arrangedNodeIds: [], message: "没有可排列的未锁定节点" };
                     const startX = Math.min(...targetNodes.map((node) => node.position.x));
                     const startY = Math.min(...targetNodes.map((node) => node.position.y));
                     const positions = new Map<string, Position>();
@@ -4468,6 +4588,28 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     const nextNodes = nodesRef.current.map((node) => (positions.has(node.id) ? { ...node, position: positions.get(node.id)! } : node));
                     commitNodes(nextNodes);
                     return { ok: true, arrangedNodeIds: targetNodes.map((node) => node.id) };
+                }
+
+                if (action.name === "pin_node") {
+                    const nodeId = stringValue("nodeId");
+                    if (!getNode(nodeId)) return missingNodeResult(nodeId);
+                    const res = toggleNodePinned(nodeId, args.pinned === true);
+                    return res ? { ok: true, ...res } : missingNodeResult(nodeId);
+                }
+
+                if (action.name === "apply_campaign_template") {
+                    return applyCampaignTemplate(stringValue("title") || undefined, { silent: true });
+                }
+
+                if (action.name === "qa_inspect_image") {
+                    const nodeId = stringValue("nodeId");
+                    const node = getNode(nodeId);
+                    if (!node) return missingNodeResult(nodeId);
+                    return await qaInspectImageNode(node, {
+                        focus: stringValue("focus") || undefined,
+                        referenceNodeIds: stringValues("referenceNodeIds"),
+                        silent: true,
+                    });
                 }
 
                 if (action.name === "split_image") {
@@ -4631,6 +4773,13 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         channelId: mode === "video" ? generationConfig.videoChannelId : mode === "audio" ? generationConfig.audioChannelId : generationConfig.imageChannelId,
                         size: stringValue("size") || generationConfig.size,
                         ...(inheritedCropSource ? { cropSource: inheritedCropSource } : {}),
+                        inputSnapshot: {
+                            capturedAt: Date.now(),
+                            prompt,
+                            model: generationConfig.model,
+                            referenceNodeIds: sourceNodeIds,
+                            ...(editRegion ? { cropRect: editRegion } : {}),
+                        },
                     };
                     if (mode === "image") {
                         metadata.quality = generationConfig.quality;
@@ -4729,7 +4878,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 return { ok: false, code: "tool_error", message: error instanceof Error ? error.message : "画布工具执行失败" };
             }
         },
-        [agentEffectiveConfig, compositeCropBackNode, createGroupFromSelection, cropImageNode, currentProject?.title, deleteConnection, deleteNodes, generateAngleNode, getCanvasCenter, handleGenerateNode, isAiConfigReady, maskEditImageNode, projectId, renameProject, resolvedAgentConfig.autoGenerateMedia, splitImageNode, updateProject, upscaleImageNode],
+        [agentEffectiveConfig, applyCampaignTemplate, compositeCropBackNode, createGroupFromSelection, cropImageNode, currentProject?.title, deleteConnection, deleteNodes, generateAngleNode, getCanvasCenter, handleGenerateNode, isAiConfigReady, maskEditImageNode, projectId, qaInspectImageNode, renameProject, resolvedAgentConfig.autoGenerateMedia, splitImageNode, toggleNodePinned, updateProject, upscaleImageNode],
     );
 
     const handleRetryNode = useCallback(
@@ -5243,6 +5392,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                             onConvertDraft={node.type === CanvasNodeType.Video && node.metadata?.videoDraft && node.metadata?.status === NODE_STATUS_SUCCESS && node.metadata?.videoDraftTaskId ? (node) => handleGenerateNode(node.id, "video", node.metadata?.prompt || "", node.metadata?.videoDraftTaskId) : undefined}
                             isConvertingDraft={Boolean(node.metadata?.videoDraft && node.metadata.videoDraftTaskId && nodes.some((item) => item.type === CanvasNodeType.Video && !item.metadata?.videoDraft && item.metadata?.videoDraftTaskId === node.metadata?.videoDraftTaskId && (item.metadata?.status === NODE_STATUS_LOADING || item.metadata?.status === "stopping")))}
                             onViewImage={(node) => setPreviewNodeId(node.id)}
+                            onOpenQaReview={(node) => setQaModalNodeId(node.id)}
                             onSelectReference={selectNodeReference}
                             onContextMenu={(event, id) => {
                                 event.preventDefault();
@@ -5329,6 +5479,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     }}
                     onCrop={(node) => setCropNodeId(node.id)}
                     onCompositeBack={(node) => void compositeCropBackNode(node)}
+                    onQaInspect={(node) => void qaInspectImageNode(node)}
+                    onTogglePin={(node) => {
+                        const result = toggleNodePinned(node.id);
+                        if (result) message.success(result.pinned ? "已锁定节点位置" : "已解除节点锁定");
+                    }}
                     onSplit={(node) => setSplitNodeId(node.id)}
                     onUpscale={(node) => setUpscaleNodeId(node.id)}
                     onSuperResolve={(node) => setSuperResolveNodeId(node.id)}
@@ -5370,6 +5525,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         setAssetPickerTab("my-assets");
                         setAssetPickerOpen(true);
                     }}
+                    onApplyCampaignTemplate={() => void applyCampaignTemplate()}
+                    onReportBug={() => setBugReportOpen(true)}
                 />
 
                 {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
@@ -5625,6 +5782,67 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 </Modal>
 
                 <AssetPickerModal open={assetPickerOpen} defaultTab={assetPickerTab} onInsert={handleAssetInsert} onClose={() => { assetInsertPositionRef.current = null; setAssetPickerOpen(false); }} />
+
+                {(() => {
+                    const qaNode = qaModalNodeId ? nodeById.get(qaModalNodeId) || null : null;
+                    const qa = qaNode?.metadata?.qaReview;
+                    if (!qaNode || !qa) return null;
+                    const meta = QA_VERDICT_META[qa.verdict];
+                    return (
+                        <Modal
+                            title={`QA 三层质检报告 · ${qaNode.title || "图片节点"}`}
+                            open
+                            centered
+                            width={520}
+                            onCancel={() => setQaModalNodeId(null)}
+                            footer={
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                        {qa.verdict === "fix_local" ? (
+                                            <Button onClick={() => { setQaModalNodeId(null); setCropNodeId(qaNode.id); }}>
+                                                去裁剪局部修复
+                                            </Button>
+                                        ) : null}
+                                        <Button onClick={() => void qaInspectImageNode(qaNode)}>重新快检</Button>
+                                    </div>
+                                    <Button type="primary" onClick={() => setQaModalNodeId(null)}>关闭</Button>
+                                </div>
+                            }
+                        >
+                            <div className="space-y-3 pt-1 text-sm">
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span className="rounded-full border px-2.5 py-0.5 text-xs font-medium" style={{ background: meta.bg, borderColor: meta.border, color: meta.color }}>
+                                        {meta.label}
+                                    </span>
+                                    <span className="font-medium">{qa.summary}</span>
+                                </div>
+                                {qa.issues.length ? (
+                                    <div>
+                                        <div className="mb-1 text-xs font-medium opacity-65">必须关注的问题</div>
+                                        <ul className="list-disc space-y-1 pl-5 text-xs leading-5">
+                                            {qa.issues.map((issue, idx) => <li key={idx}>{issue}</li>)}
+                                        </ul>
+                                    </div>
+                                ) : null}
+                                <div className="rounded-lg bg-black/5 p-2.5 text-xs leading-5 dark:bg-white/5">
+                                    <span className="font-medium">建议下一步：</span>{qa.nextAction}
+                                </div>
+                                <div className="text-[11px] opacity-50">
+                                    质检模型：{qa.model || "默认文本模型"} · 检查时间：{new Date(qa.checkedAt).toLocaleString()}
+                                </div>
+                            </div>
+                        </Modal>
+                    );
+                })()}
+
+                <BugReportModal
+                    open={bugReportOpen}
+                    onClose={() => setBugReportOpen(false)}
+                    projectId={projectId}
+                    projectTitle={currentProject?.title || "未命名画布"}
+                    nodes={nodes}
+                    agentState={chatSessions.find((session) => session.id === activeChatId)?.agentState}
+                />
             </section>
             {assistantMounted ? (
                 <CanvasAssistantPanel
@@ -5647,6 +5865,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         setAssetPickerTab("my-assets");
                         setAssetPickerOpen(true);
                     }}
+                    onOpenBugReport={() => setBugReportOpen(true)}
                     getAgentContext={getCanvasAgentContext}
                     getViewportSnapshot={getCanvasViewportSnapshot}
                     onExecuteAction={executeCanvasAgentAction}

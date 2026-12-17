@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { CanvasNodeType } from "../types";
+import { buildCampaignTemplateNodes } from "../utils/canvas-campaign-template";
+import { parseCanvasQaResult } from "@/services/api/canvas-qa";
+import { sanitizeDiagnosticText } from "@/lib/bug-diagnostics";
 import { buildCanvasAgentContext } from "./canvas-agent-context";
 import {
     canvasAgentActionLabel,
@@ -209,4 +212,49 @@ test("buildCanvasAgentContext includes spatial bounds, viewport rect, and cropSo
     assert.equal(ctx.nodes[0].inViewport, true);
     assert.equal(ctx.nodes[1].inViewport, false);
     assert.deepEqual(ctx.nodes[1].cropSource, { nodeId: "n1", rect: { x: 0.2, y: 0.6, width: 0.3, height: 0.3 } });
+});
+
+test("Stage 2 tools (pin_node, apply_campaign_template, qa_inspect_image) normalize cleanly", () => {
+    const pin = normalizeCanvasAgentAction("pin_node", { node_id: "g1", pinned: "true" }, "p1");
+    assert.deepEqual(pin.arguments, { nodeId: "g1", pinned: true });
+    assert.equal(canvasAgentActionLabel(pin), "正在更新节点锁定状态");
+
+    const tpl = normalizeCanvasAgentAction("apply_campaign_template", { title: "2026 跑鞋 KV" }, "t1");
+    assert.deepEqual(tpl.arguments, { title: "2026 跑鞋 KV" });
+    assert.equal(canvasAgentActionLabel(tpl), "正在插入 Campaign 标准模板");
+
+    const qa = normalizeCanvasAgentAction("qa_inspect_image", { node_id: "img-1", focus: "检查鞋侧 Logo", reference_node_ids: "ref-1" }, "q1");
+    assert.deepEqual(qa.arguments, { nodeId: "img-1", focus: "检查鞋侧 Logo", referenceNodeIds: ["ref-1"] });
+    assert.equal(canvasAgentActionLabel(qa), "正在执行三层 QA 视觉快检");
+});
+
+test("parseCanvasQaResult parses strict JSON and text fallback verdicts", () => {
+    const jsonRes = parseCanvasQaResult('```json\n{"verdict":"fix_local","summary":"鞋面网眼偏糊","issues":["左脚鞋头走线缺失"],"nextAction":"裁剪左脚局部修复"}\n```', "gemini-2.5-pro");
+    assert.equal(jsonRes.verdict, "fix_local");
+    assert.equal(jsonRes.summary, "鞋面网眼偏糊");
+    assert.deepEqual(jsonRes.issues, ["左脚鞋头走线缺失"]);
+    assert.equal(jsonRes.model, "gemini-2.5-pro");
+
+    const fallbackReject = parseCanvasQaResult("判定结果：[打回重出底图]，头身比例明显失调");
+    assert.equal(fallbackReject.verdict, "reject_base");
+
+    const fallbackColor = parseCanvasQaResult("判定结果：[调色修正]，鞋面偏黄");
+    assert.equal(fallbackColor.verdict, "fix_color");
+});
+
+test("buildCampaignTemplateNodes creates pinned Global/SKU packs and 4 workflow lanes", () => {
+    const nodes = buildCampaignTemplateNodes({ x: 0, y: 0 }, "秋季跑鞋战役");
+    const groups = nodes.filter((node) => node.type === CanvasNodeType.Group);
+    assert.equal(groups.length, 2);
+    assert.equal(groups.every((group) => group.metadata?.pinned === true), true);
+    const unpinnedLanes = nodes.filter((node) => !node.metadata?.pinned);
+    assert.equal(unpinnedLanes.length, 4);
+});
+
+test("sanitizeDiagnosticText strips bearer tokens, sk keys, and query secrets", () => {
+    const clean = sanitizeDiagnosticText("Error Bearer abcdef1234567890 sk-test1234567890abcdef https://api.example.com?api_key=secret999&x=1");
+    assert.equal(clean.includes("abcdef1234567890"), false);
+    assert.equal(clean.includes("sk-test1234567890"), false);
+    assert.equal(clean.includes("secret999"), false);
+    assert.equal(clean.includes("[REDACTED]"), true);
 });

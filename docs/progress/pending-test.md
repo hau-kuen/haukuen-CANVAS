@@ -5,6 +5,21 @@ description: 当前版本已实现但仍需人工验证的变更项
 
 # 待测试
 
+## 画布 Agent 阶段二升级（核心 Skill + 双入口 QA 快检 + Campaign 模板与锁定 + BUG 一键报错）
+
+- **两枚系统 Skill 自动同步**：重启后端后，系统 Skill 列表自动补齐「运动鞋服创意拆解与发散 (sport-concept-diverge)」与「运动鞋服交付级三层质检 (sport-qa-gate)」，不覆盖已有 Skill 也不恢复已删旧 Skill。
+- **双入口 QA 快检与视觉模型配置**：
+  - 在「Agent 设置」可单独指定「视觉质检模型」（如 Gemini / GPT-4o / Qwen-VL），即使主力对话用纯文本 DeepSeek 也能跑图片三层质检。
+  - 在图片节点悬浮栏点击「QA 快检」或由 Agent 调用 `qa_inspect_image`，自动附带上游参考图与 Brief 执行三层质检，节点右上角显示红（打回重出底图）/ 黄（局部修复）/ 蓝（调色修正）/ 绿（QA 通过）角标；点击角标查看问题清单并可一键跳「去裁剪局部修复」或「重新快检」。
+- **节点 `pinned` 锁定与 Campaign 5 列模板**：
+  - 底部工具栏点击「Campaign 5列模板」或由 Agent 调用 `apply_campaign_template`，一键插入默认锁定的 Global Pack 全局资产条、SKU & Talent Pack 资产包（含核心本质、3 条色调锚点、必保细节卡）及 4 条工作流泳道。
+  - 节点悬浮栏或 Agent `pin_node` 支持一键锁定/解锁；锁定节点带锁图标、不可误拖/缩放、跳过 `arrange_nodes` 自动整理、批量删除时自动跳过并提示先解锁。
+  - 媒体生成与局部裁剪/编辑提交瞬间自动固化 `inputSnapshot` 快照。
+- **BUG 一键报错、程序自检与回传开发**：
+  - 画布底部工具栏与右侧 Agent 面板顶部均提供「一键报错」按钮。
+  - 打开弹窗自动执行程序自检：检查后端/数据库状态、汇总当前画布报错节点与超 3 分钟 loading 节点、核查模型配置缺项、拉取脱敏的前端运行时异常与后端近期失败模型日志，自动输出初步定位摘要（严格剔除 API Key、Token 与原图 Base64）。
+  - 提交后写入 `bug_reports` 表；如后端 `.env` 配有 `BUG_REPORT_WEBHOOK_URL`（自动适配飞书/钉钉/企业微信/通用）或 `BUG_REPORT_SMTP_*` + `BUG_REPORT_TO_EMAIL` 则自动推送给开发；前端同时提供一键「复制报告」「下载 JSON」「发邮件（`mailto:`）」零配置兜底。
+
 ## 画布 Agent 阶段一升级（稳态控制层 + 双入口图像工具 + 空间感知）
 
 - **按阶段物理屏蔽工具**：在空画布发起多阶段项目（如“帮我策划一个 30 秒运动品牌宣传片”）时，`intake`/`concept`/`script`/`breakdown` 阶段不会暴露生图/视频/音频工具，模型不能偷跑生图；而直接要求一次性生图、换装、改图或手动选中 Skill 时，生图工具自动放行。用户未要求整理画布时，不再暴露 `arrange_nodes`。

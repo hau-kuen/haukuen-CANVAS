@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { Download, Ellipsis, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Star, Tag, Trash2, Upload, Video } from "lucide-react";
+import { Download, Ellipsis, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Pin, PinOff, Plus, RefreshCw, Scissors, Settings2, ShieldCheck, Star, Tag, Trash2, Upload, Video } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
@@ -34,6 +34,8 @@ type CanvasNodeHoverToolbarProps = {
     onMaskEdit: (node: CanvasNodeData) => void;
     onCrop: (node: CanvasNodeData) => void;
     onCompositeBack?: (node: CanvasNodeData) => void;
+    onQaInspect?: (node: CanvasNodeData) => void;
+    onTogglePin?: (node: CanvasNodeData) => void;
     onSplit: (node: CanvasNodeData) => void;
     onUpscale: (node: CanvasNodeData) => void;
     onSuperResolve: (node: CanvasNodeData) => void;
@@ -76,6 +78,8 @@ export function CanvasNodeHoverToolbar({
     onMaskEdit,
     onCrop,
     onCompositeBack,
+    onQaInspect,
+    onTogglePin,
     onSplit,
     onUpscale,
     onSuperResolve,
@@ -160,6 +164,14 @@ export function CanvasNodeHoverToolbar({
     }
 
     const baseToolbarTools: ToolbarTool[] = [
+        ...(onTogglePin ? [{
+            id: "pin",
+            title: node.metadata?.pinned ? "解除位置锁定" : "锁定节点位置（防误拖、防排版打乱、防误删）",
+            label: node.metadata?.pinned ? "解锁" : "锁定",
+            icon: node.metadata?.pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />,
+            active: Boolean(node.metadata?.pinned),
+            onClick: () => onTogglePin(node),
+        }] : []),
         { id: "info", title: "查看节点信息", label: "信息", icon: <Info className="size-4" />, onClick: () => onInfo(node) },
         { id: "delete", title: "移除节点", label: "删除", icon: <Trash2 className="size-4" />, onClick: () => onDelete(node), danger: true },
     ];
@@ -195,6 +207,26 @@ export function CanvasNodeHoverToolbar({
         ...(hasImage ? imageTools.map((tool) => ({ id: tool.id, title: tool.title, label: tool.label, icon: tool.icon, active: tool.active, onClick: tool.onClick })) : []),
     ];
     const imageToolOrder: ImageQuickToolId[] = ["tag", "saveAsset", "split", "maskEdit", "crop", "download", "view"];
+    const pinImageTool: ToolbarTool | null = onTogglePin
+        ? {
+            id: "pin",
+            title: node.metadata?.pinned ? "解除位置锁定" : "锁定节点位置",
+            label: node.metadata?.pinned ? "解锁" : "锁定",
+            icon: node.metadata?.pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />,
+            active: Boolean(node.metadata?.pinned),
+            onClick: () => onTogglePin(node),
+        }
+        : null;
+    const qaTool: ToolbarTool | null = hasImage && onQaInspect
+        ? {
+            id: "qaInspect",
+            title: "执行三层商业交付 QA 视觉快检（整体 → 局部 → 色彩）",
+            label: "QA 快检",
+            icon: <ShieldCheck className="size-4" />,
+            active: Boolean(node.metadata?.qaReview),
+            onClick: () => onQaInspect(node),
+        }
+        : null;
     const compositeBackTool: ToolbarTool | null = hasImage && node.metadata?.cropSource && onCompositeBack
         ? {
             id: "compositeBack",
@@ -206,6 +238,8 @@ export function CanvasNodeHoverToolbar({
         : null;
     const toolbarTools = hasImage
         ? [
+            ...(pinImageTool ? [pinImageTool] : []),
+            ...(qaTool ? [qaTool] : []),
             ...(compositeBackTool ? [compositeBackTool] : []),
             ...imageToolOrder.filter((id) => quickImageToolIdSet.has(id)).map((id) => nodeToolbarTools.find((tool) => tool.id === id)).filter((tool): tool is ToolbarTool => Boolean(tool)),
         ]

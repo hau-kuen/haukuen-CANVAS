@@ -2,7 +2,7 @@ import { isGlmTtsModel } from "@/lib/audio-generation";
 import { isGrok2APITtsConfig } from "@/lib/grok-tts";
 import { isGeminiConfig, isGeminiTtsModel } from "@/lib/gemini";
 import { type AiConfig } from "@/stores/use-config-store";
-import { CanvasNodeType, type CanvasAgentState, type CanvasConnection, type CanvasCropSource, type CanvasNodeData, type ViewportTransform } from "../types";
+import { CanvasNodeType, type CanvasAgentState, type CanvasConnection, type CanvasCropSource, type CanvasNodeData, type CanvasNodeQaVerdict, type ViewportTransform } from "../types";
 
 export type CanvasAgentContextNode = {
     id: string;
@@ -10,6 +10,8 @@ export type CanvasAgentContextNode = {
     title: string;
     bounds?: { x: number; y: number; w: number; h: number };
     inViewport?: boolean;
+    pinned?: boolean;
+    qaVerdict?: CanvasNodeQaVerdict;
     cropSource?: CanvasCropSource;
     text?: string;
     mediaUrl?: string;
@@ -191,6 +193,8 @@ function summarizeNode(node: CanvasNodeData, viewport?: { x: number; y: number; 
         title: node.title,
         bounds,
         ...(inViewport !== undefined ? { inViewport } : {}),
+        ...(node.metadata?.pinned ? { pinned: true } : {}),
+        ...(node.metadata?.qaReview?.verdict ? { qaVerdict: node.metadata.qaReview.verdict } : {}),
         ...(node.metadata?.cropSource ? { cropSource: node.metadata.cropSource } : {}),
         text: isText && content ? content.slice(0, MAX_TEXT_LENGTH) : undefined,
         mediaUrl,

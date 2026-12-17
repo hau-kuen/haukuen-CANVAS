@@ -24,6 +24,9 @@ export const CANVAS_AGENT_ACTION_NAMES = [
     "delete_connection",
     "create_group",
     "arrange_nodes",
+    "pin_node",
+    "apply_campaign_template",
+    "qa_inspect_image",
     "generate_image",
     "edit_image",
     "split_image",
@@ -212,7 +215,10 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
     defineTool("create_connection", "在两个真实节点之间创建来源连线。", { fromNodeId: STRING, toNodeId: STRING }, ["fromNodeId", "toNodeId"]),
     defineTool("delete_connection", "删除指定真实连线。", { connectionId: STRING }, ["connectionId"]),
     defineTool("create_group", "把两个或更多节点放进本项目 group 节点。", { title: STRING, nodeIds: STRING_ARRAY }, ["nodeIds"]),
-    defineTool("arrange_nodes", "整理指定节点；不传 nodeIds 时整理当前画布顶层节点。", { nodeIds: STRING_ARRAY }),
+    defineTool("arrange_nodes", "整理指定节点；不传 nodeIds 时整理当前画布顶层节点（已 pinned 锁定节点会自动跳过）。", { nodeIds: STRING_ARRAY }),
+    defineTool("pin_node", "锁定或解锁画布节点（支持单个或 Group）。锁定后防止误拖、防止自动排版打乱空间记忆、防止误删。", { nodeId: STRING, pinned: { type: "boolean", description: "true 锁定，false 解锁。" } }, ["nodeId", "pinned"]),
+    defineTool("apply_campaign_template", "在当前画布插入标准 5 列运动鞋服 Campaign 交付模板（包含默认锁定的 Global Pack 全局资产条、SKU & Talent Pack 资产包及 4 条工作流泳道指引）。", { title: { type: "string", description: "可选 Campaign 标题，默认「运动鞋服 Campaign」。" } }),
+    defineTool("qa_inspect_image", "调用视觉质检模型对已有图片节点执行三层商业交付质检（整体透视比例 → 局部鞋服/Logo/面料细节 → 色彩本色与系列一致），并将红/黄/蓝/绿判定标签写入节点角标。", { nodeId: STRING, focus: { type: "string", description: "可选本次重点核查项，如鞋面网眼、Logo 位置或主色偏差。" }, referenceNodeIds: STRING_ARRAY }, ["nodeId"]),
     defineTool(
         "generate_image",
         "创建图片节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片任务链路。sourceNodeIds 只放真实直接来源，独立生成传空数组；省略时默认沿用本轮引用节点。图片按数组顺序编号为图片1、图片2。",
@@ -458,6 +464,24 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
         case "arrange_nodes":
             normalized = { nodeIds: stringArray(input.nodeIds) };
             break;
+        case "pin_node": {
+            const pinned = optionalBoolean(input.pinned, "pinned");
+            if (pinned === undefined) throw new Error("pin_node 缺少布尔参数 pinned");
+            normalized = { nodeId: requiredString(input.nodeId, "nodeId"), pinned };
+            break;
+        }
+        case "apply_campaign_template":
+            normalized = { ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}) };
+            break;
+        case "qa_inspect_image": {
+            const referenceNodeIds = optionalStringArray(input.referenceNodeIds, "referenceNodeIds");
+            normalized = {
+                nodeId: requiredString(input.nodeId, "nodeId"),
+                ...(optionalString(input.focus) ? { focus: optionalString(input.focus) } : {}),
+                ...(referenceNodeIds ? { referenceNodeIds } : {}),
+            };
+            break;
+        }
         case "generate_image":
         case "edit_image": {
             const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
@@ -701,6 +725,9 @@ export function canvasAgentActionLabel(action: CanvasAgentAction, catalog?: Arra
         delete_connection: "正在删除连线",
         create_group: "正在创建分组",
         arrange_nodes: "正在整理画布",
+        pin_node: "正在更新节点锁定状态",
+        apply_campaign_template: "正在插入 Campaign 标准模板",
+        qa_inspect_image: "正在执行三层 QA 视觉快检",
         generate_image: "正在创建图片节点",
         edit_image: "正在创建图片编辑节点",
         split_image: "正在切分图片",

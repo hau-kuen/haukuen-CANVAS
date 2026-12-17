@@ -5,6 +5,7 @@ import {
     History,
     Bot,
     Brain,
+    Bug,
     ChevronRight,
     Clapperboard,
     Copy,
@@ -34,6 +35,7 @@ import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown"
 import remarkGfm from "remark-gfm";
 
 import { useCopyText } from "@/hooks/use-copy-text";
+import { ModelPicker } from "@/components/model-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { fetchSystemAgentSkillFile } from "@/services/api/agent-skills";
@@ -110,6 +112,7 @@ type CanvasAssistantPanelProps = {
     onPasteImage: (file: File) => void;
     onOpenUpload: () => void;
     onOpenAssets: () => void;
+    onOpenBugReport?: () => void;
     getAgentContext: (state: CanvasAgentState) => CanvasAgentContext;
     getViewportSnapshot?: () => string | null;
     onExecuteAction: (action: CanvasAgentAction, messageReferenceNodeIds: string[]) => Promise<CanvasAgentToolResult>;
@@ -143,6 +146,7 @@ export function CanvasAssistantPanel({
     onPasteImage,
     onOpenUpload,
     onOpenAssets,
+    onOpenBugReport,
     getAgentContext,
     getViewportSnapshot,
     onExecuteAction,
@@ -777,6 +781,11 @@ export function CanvasAssistantPanel({
                         <Tooltip title="Agent 设置">
                             <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" style={iconButtonStyle} icon={<Settings2 className="size-4" />} onClick={() => setSettingsOpen(true)} />
                         </Tooltip>
+                        {onOpenBugReport ? (
+                            <Tooltip title="一键报错 / 程序自检">
+                                <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" style={iconButtonStyle} icon={<Bug className="size-4" />} onClick={onOpenBugReport} />
+                            </Tooltip>
+                        ) : null}
                         <Tooltip title="收起对话">
                             <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" style={iconButtonStyle} icon={<PanelRightClose className="size-4" />} onClick={collapse} />
                         </Tooltip>
@@ -891,6 +900,27 @@ export function CanvasAssistantPanel({
                             <div className="mt-1 text-xs leading-5 opacity-55">开启后，Agent 可直接提交图片/视频/音频生成，无需再次确认</div>
                         </div>
                         <Switch checked={agentConfig.autoGenerateMedia} onChange={(autoGenerateMedia) => onAgentConfigChange({ autoGenerateMedia })} />
+                    </div>
+                    <div className="space-y-2 border-t pt-3 mt-2" style={{ borderColor: theme.node.stroke }}>
+                        <div className="flex items-center justify-between gap-4">
+                            <div className="min-w-0">
+                                <div className="text-sm font-medium">视觉质检模型（QA 快检专用）</div>
+                                <div className="mt-0.5 text-xs leading-5 opacity-55">主力用纯文本 DeepSeek 时，在此单独指定一个支持看图的模型（如 Gemini / GPT-4o / Qwen-VL）用于节点 QA 快检；留空则沿用全局文本模型</div>
+                            </div>
+                            {agentConfig.visionModel ? (
+                                <Button size="small" type="link" onClick={() => onAgentConfigChange({ visionModel: "", visionChannelId: "" })}>恢复默认</Button>
+                            ) : null}
+                        </div>
+                        <ModelPicker
+                            className="canvas-compact-control h-9"
+                            config={{ ...effectiveConfig, model: agentConfig.visionModel || effectiveConfig.textModel || effectiveConfig.model, textChannelId: agentConfig.visionChannelId || effectiveConfig.textChannelId }}
+                            value={agentConfig.visionModel || ""}
+                            channelId={agentConfig.visionChannelId || effectiveConfig.textChannelId}
+                            onChange={(visionModel, visionChannelId) => onAgentConfigChange({ visionModel, visionChannelId: visionChannelId || "" })}
+                            capability="text"
+                            onMissingConfig={() => useConfigStore.getState().openConfigDialog(true)}
+                            fullWidth
+                        />
                     </div>
                 </Modal>
 

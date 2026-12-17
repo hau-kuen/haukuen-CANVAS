@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { App } from "antd";
 
 import { fetchUserConfig } from "@/services/api/user-config";
+import { installBugDiagnosticsCollector } from "@/lib/bug-diagnostics";
 import { saveConfigSnapshot } from "@/lib/config-backup";
 import { replaceWorkflowChannels } from "@/services/workflow-channel-storage";
 import { STORAGE_SYNC_FAILED_EVENT, defaultUserStorageProvider, defaultUserWebDAVStorageProvider, saveUserStorageProvider, saveUserWebDAVStorageProvider } from "@/services/image-storage";
@@ -31,6 +32,7 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
     const accountSessionRef = useRef({ token, userId: user?.id || "" });
 
     useEffect(() => {
+        installBugDiagnosticsCollector();
         const onSyncFailed = (event: Event) => {
             const detail = (event as CustomEvent<string>).detail;
             message.warning({ key: STORAGE_SYNC_FAILED_EVENT, content: `云端同步失败，已保留原始素材${detail ? `：${detail}` : ""}` });

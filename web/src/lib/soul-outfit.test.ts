@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { defaultConfig, type AiConfig } from "@/stores/use-config-store";
-import { isClothingEditModel, prepareOutfitImageRequest, soulReferenceFields } from "./soul-outfit";
+import {
+    findPhotoBaseTarget,
+    findProductEditTarget,
+    isClothingEditModel,
+    prepareOutfitImageRequest,
+    resolveImageConfigForRole,
+    soulReferenceFields,
+} from "./soul-outfit";
 
 const soulID = "11111111-1111-4111-8111-111111111111";
 
@@ -57,4 +64,41 @@ test("isClothingEditModel does not treat text-only flux or Soul as an edit targe
     assert.equal(isClothingEditModel("flux-pro"), false);
     assert.equal(isClothingEditModel("gpt-image/1.5-text-to-image"), false);
     assert.equal(isClothingEditModel("higgsfield-ai/soul/v2/standard"), false);
+});
+
+test("findPhotoBaseTarget and findProductEditTarget prioritize Soul 2.0 and Nano Banana Pro", () => {
+    const cfg = config({
+        model: "nano-banana-2",
+        imageModel: "nano-banana-2",
+        localChannels: [
+            { id: "hf", protocol: "higgsfield", name: "Higgsfield", baseUrl: "https://api.higgsfield.ai", apiKey: "k", models: ["higgsfield-ai/soul/standard", "higgsfield-ai/soul/v2/standard"] },
+            { id: "grsai", protocol: "openai", name: "grsai", baseUrl: "https://example.com", apiKey: "k", models: ["gpt-image-2", "nano-banana-2", "nano-banana-pro"] },
+        ],
+    });
+    assert.equal(findPhotoBaseTarget(cfg)?.model, "higgsfield-ai/soul/v2/standard");
+    assert.equal(findProductEditTarget(cfg)?.model, "nano-banana-pro");
+});
+
+test("resolveImageConfigForRole routes photo_base to Soul 2.0 and safely escapes Soul on edit actions", () => {
+    const baseCfg = config({
+        model: "nano-banana-2",
+        imageModel: "nano-banana-2",
+        localChannels: [
+            { id: "hf", protocol: "higgsfield", name: "Higgsfield", baseUrl: "https://api.higgsfield.ai", apiKey: "k", models: ["higgsfield-ai/soul/v2/standard"] },
+            { id: "grsai", protocol: "openai", name: "grsai", baseUrl: "https://example.com", apiKey: "k", models: ["gpt-image-2", "nano-banana-pro"] },
+        ],
+    });
+    const photo = resolveImageConfigForRole(baseCfg, "photo_base");
+    assert.equal(photo.routed, true);
+    assert.equal(photo.config.model, "higgsfield-ai/soul/v2/standard");
+
+    const soulCfg = config({
+        model: "higgsfield-ai/soul/v2/standard",
+        imageModel: "higgsfield-ai/soul/v2/standard",
+        localChannels: baseCfg.localChannels,
+    });
+    const escaped = resolveImageConfigForRole(soulCfg, "default", { isEditAction: true });
+    assert.equal(escaped.routed, true);
+    assert.equal(escaped.config.model, "nano-banana-pro");
+    assert.equal(escaped.config.soulId, "");
 });

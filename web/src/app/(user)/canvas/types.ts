@@ -165,6 +165,17 @@ export type CanvasNodeMetadata = {
     qaReview?: CanvasNodeQaReview;
     inputSnapshot?: CanvasNodeInputSnapshot;
     colorGrade?: CanvasNodeColorGrade;
+    visualSummary?: {
+        summary: string;
+        assetType?: string;
+        subject?: string;
+        composition?: string;
+        lighting?: string;
+        palette?: string;
+        details?: string;
+        model?: string;
+        inspectedAt: string;
+    };
 };
 
 export type CanvasDirectorPanorama = {
@@ -218,7 +229,7 @@ export type CanvasAssistantReference = {
 
 export type InsertAssetPayload =
     | { kind: "text"; content: string; title: string; assetId?: string; source?: "asset" | "library" }
-    | { kind: "image"; dataUrl: string; title: string; storageKey?: string; assetId?: string; width?: number; height?: number; bytes?: number; mimeType?: string; source?: "asset" | "library" }
+    | { kind: "image"; dataUrl: string; title: string; prompt?: string; storageKey?: string; assetId?: string; width?: number; height?: number; bytes?: number; mimeType?: string; source?: "asset" | "library" }
     | { kind: "video"; url: string; title: string; storageKey?: string; assetId?: string; width?: number; height?: number; bytes?: number; mimeType?: string; source?: "asset" | "library" }
     | { kind: "audio"; url: string; title: string; storageKey?: string; assetId?: string; bytes?: number; mimeType?: string; durationMs?: number; source?: "asset" | "library" };
 
@@ -238,6 +249,7 @@ export type CanvasAssistantImage = {
     id: string;
     dataUrl: string;
     storageKey?: string;
+    title?: string;
     prompt: string;
     source?: "asset" | "library";
 };

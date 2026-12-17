@@ -13,6 +13,7 @@ import {
     formatCanvasAgentSkillCatalog,
     imageGenerationNeedsSoulSkill,
     isSoul2CanvasActive,
+    isSoulCompatibleSkill,
     rememberLoadedSkill,
     resolveCanvasAgentSkillLoad,
     type CanvasAgentSkillCatalogInput,
@@ -203,4 +204,21 @@ test("a loaded skill governs the rest of the turn", () => {
     const action = normalizeCanvasAgentAction("load_skill", { skillId: "soul-street", source: "system" }, "call-1");
     assert.equal(canvasAgentActionLabel(action, buildCanvasAgentSkillCatalog(skills)), "正在加载 Skill「Soul 2.0 街拍穿搭」");
     assert.throws(() => normalizeCanvasAgentAction("load_skill", { skillId: "soul-street", source: "other" }), /source/);
+});
+
+test("dual-engine commercial KV skill passes Soul 2.0 compatibility gate and appears in guidance", () => {
+    const kvSkill: CanvasAgentSkillCatalogInput = {
+        id: "sport-kv",
+        source: "system",
+        name: "运动鞋服创意拆解与发散 (sport-concept-diverge)",
+        description: "支持 Soul 2.0 底图 + Nano Banana 换鞋双引擎",
+        enabled: true,
+        content: "---\nname: 运动鞋服创意拆解与发散 (sport-concept-diverge)\nmetadata:\n  trigger-words: [KV方向, Soul 2.0, 双引擎]\n---\n内容",
+    };
+    const catalog = buildCanvasAgentSkillCatalog([...skills, kvSkill]);
+    const item = catalog.find((entry) => entry.id === "sport-kv");
+    assert.ok(item);
+    assert.equal(isSoulCompatibleSkill(item), true);
+    const guidance = buildSoulSkillGuidance(catalog, true);
+    assert.match(guidance, /sport-concept-diverge/);
 });

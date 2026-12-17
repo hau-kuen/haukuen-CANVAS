@@ -73,6 +73,12 @@ export function isSoulSkillName(name: string) {
     return /soul/i.test(name);
 }
 
+export function isSoulCompatibleSkill(item: Pick<CanvasAgentSkillCatalogItem, "name" | "description" | "triggers">) {
+    if (isSoulSkillName(item.name)) return true;
+    const combined = `${item.name} ${item.description} ${(item.triggers || []).join(" ")}`;
+    return /soul\s*2(?:\.0)?|双引擎|sport-concept-diverge/i.test(combined);
+}
+
 export function isSoul2CanvasActive(context: {
     generation: { imageModel?: string };
     selectedNodeIds: string[];
@@ -87,17 +93,17 @@ export function buildSoulSkillGuidance(catalog: CanvasAgentSkillCatalogItem[], s
     if (!soulActive) {
         return "用户没有手动选择 Skill。目录中有明确对口的 Skill 时，先调用 load_skill 再写提示词或生成；对不上就用内置流程。用户明确要视频、音频、剧本或其他流程时，加载对应 Skill，不要套用无关的图片 Skill。";
     }
-    const hints = catalog.filter((item) => isSoulSkillName(item.name)).map((item) => {
+    const hints = catalog.filter((item) => isSoulCompatibleSkill(item)).map((item) => {
         const hint = soulIntentHint(item.name);
         return hint ? `${hint}：优先「${item.name}」（${item.id}）` : `「${item.name}」（${item.id}）`;
     });
     return [
         "【Soul 2.0 优先】",
         "当前默认图片模型或选中的图片节点是 Higgsfield Soul / Soul 2.0，且用户没有手动选择 Skill。",
-        "编写图片提示词或调用 generate_image、edit_image 之前，必须先 load_skill 加载最匹配的一条 Soul Skill。",
+        "编写图片提示词或调用 generate_image、edit_image 之前，必须先 load_skill 加载最匹配的一条 Soul 或兼容双引擎 Skill。",
         hints.length ? "按用户意图选择：" + hints.join("；") + "。" : "目录中没有名称包含 Soul 的 Skill 时，继续使用内置图片规则里的 Soul 2.0 提示词约束。",
         "用户明确要视频、音频、剧本，或明确点名其他 Skill 时，改加载那个 Skill，不要强行套 Soul。",
-        "换装必须 edit_image 且 clothingSwap 为 true，服装图不要交给 Soul image-to-image。模式 B 先确认 Soul ID 已完成，再用 generate_image 的 soulId；模式 A 不要传 soulId。",
+        "换装必须 edit_image 且 clothingSwap 为 true；换鞋/产品替换/局部精修必须 edit_image（建议 modelRole=product_edit），系统会自动切离 Soul image-to-image。模式 B 先确认上下文 soulIds 中状态为 completed 的 Soul ID，再用 generate_image 的 soulId；模式 A 不要传 soulId。",
         "CORE、真实画布和工具结果、自动生成开关始终有效。",
     ].join("\n");
 }
@@ -109,7 +115,7 @@ export function imageGenerationNeedsSoulSkill(input: {
     manual: boolean;
 }) {
     if (input.manual || input.loadedCount > 0 || !input.soulActive) return false;
-    return Boolean(input.catalog?.some((item) => isSoulSkillName(item.name)));
+    return Boolean(input.catalog?.some((item) => isSoulCompatibleSkill(item)));
 }
 
 export function resolveCanvasAgentSkillLoad(skills: CanvasAgentSkillCatalogInput[], args: { skillId?: unknown; source?: unknown }, manualSelection: boolean): CanvasAgentSkillLoadResult {
@@ -157,6 +163,7 @@ export function absorbLoadedCanvasAgentSkills(loaded: CanvasAgentLoadedSkill[], 
 }
 
 function soulIntentHint(name: string) {
+    if (/运动鞋服|KV|POP|sport-concept-diverge/i.test(name)) return "运动鞋服商业 KV / 门店 POP（双引擎）";
     if (/街拍|穿搭/.test(name)) return "街拍、穿搭、换装、lookbook";
     if (/人物/.test(name)) return "人物写真、模特";
     if (/时尚/.test(name)) return "时尚大片";

@@ -1,6 +1,8 @@
 import { isGlmTtsModel } from "@/lib/audio-generation";
 import { isGrok2APITtsConfig } from "@/lib/grok-tts";
 import { isGeminiConfig, isGeminiTtsModel } from "@/lib/gemini";
+import { findClothingEditTarget, findPhotoBaseTarget, findProductEditTarget } from "@/lib/soul-outfit";
+import { resolveVisionModelConfig } from "@/services/api/canvas-image-inspect";
 import { type AiConfig } from "@/stores/use-config-store";
 import { CanvasNodeType, type CanvasAgentState, type CanvasConnection, type CanvasCropSource, type CanvasNodeData, type CanvasNodeQaVerdict, type ViewportTransform } from "../types";
 
@@ -14,6 +16,8 @@ export type CanvasAgentContextNode = {
     qaVerdict?: CanvasNodeQaVerdict;
     hasColorGrade?: boolean;
     cropSource?: CanvasCropSource;
+    visualSummary?: string;
+    assetType?: string;
     text?: string;
     mediaUrl?: string;
     hasMedia?: boolean;
@@ -43,6 +47,19 @@ export type CanvasAgentContextBrandKit = {
     forbidden?: string;
 };
 
+export type CanvasAgentContextSoulId = {
+    id: string;
+    name: string;
+    status: string;
+};
+
+export type CanvasAgentContextAssetLibrary = {
+    totalImages: number;
+    withPromptCount: number;
+    categories: string[];
+    tags: string[];
+};
+
 export type CanvasAgentContext = {
     project: {
         id: string;
@@ -53,6 +70,8 @@ export type CanvasAgentContext = {
     agentState: CanvasAgentState;
     userMemories?: CanvasAgentContextMemory[];
     brandKit?: CanvasAgentContextBrandKit;
+    soulIds?: CanvasAgentContextSoulId[];
+    assetLibrary?: CanvasAgentContextAssetLibrary;
     selectedNodeIds: string[];
     viewport?: { x: number; y: number; width: number; height: number; zoom: number };
     nodes: CanvasAgentContextNode[];
@@ -74,6 +93,12 @@ export type CanvasAgentContext = {
         audioLanguage: string;
         audioFormat: string;
         audioSpeed: string;
+        availableRoles?: {
+            photoBase?: string;
+            productEdit?: string;
+            clothingEdit?: string;
+            vision?: string;
+        };
     };
     tasks: Array<{
         nodeId: string;
@@ -98,6 +123,10 @@ type BuildCanvasAgentContextInput = {
     agentState: CanvasAgentState;
     userMemories?: CanvasAgentContextMemory[];
     brandKit?: CanvasAgentContextBrandKit;
+    soulIds?: CanvasAgentContextSoulId[];
+    assetLibrary?: CanvasAgentContextAssetLibrary;
+    visionModel?: string;
+    visionChannelId?: string;
 };
 
 const MAX_CONTEXT_NODES = 120;
@@ -143,6 +172,17 @@ export function buildCanvasAgentContext(input: BuildCanvasAgentContextInput): Ca
         })()
         : undefined;
 
+    const photoBaseModel = findPhotoBaseTarget(input.config)?.model || "";
+    const productEditModel = findProductEditTarget(input.config)?.model || "";
+    const clothingEditModel = findClothingEditTarget(input.config)?.model || "";
+    const visionTarget = resolveVisionModelConfig(input.config, input.visionModel, input.visionChannelId);
+    const availableRoles = {
+        ...(photoBaseModel ? { photoBase: photoBaseModel } : {}),
+        ...(productEditModel ? { productEdit: productEditModel } : {}),
+        ...(clothingEditModel ? { clothingEdit: clothingEditModel } : {}),
+        ...(visionTarget?.model ? { vision: visionTarget.model } : {}),
+    };
+
     return {
         project: {
             id: input.projectId,
@@ -153,6 +193,8 @@ export function buildCanvasAgentContext(input: BuildCanvasAgentContextInput): Ca
         agentState: input.agentState,
         ...(input.userMemories?.length ? { userMemories: input.userMemories.slice(0, 20) } : {}),
         ...(input.brandKit ? { brandKit: input.brandKit } : {}),
+        ...(input.soulIds?.length ? { soulIds: input.soulIds.slice(0, 20) } : {}),
+        ...(input.assetLibrary && input.assetLibrary.totalImages > 0 ? { assetLibrary: input.assetLibrary } : {}),
         selectedNodeIds,
         ...(viewportRect ? { viewport: viewportRect } : {}),
         nodes: orderedNodes.map((node) => summarizeNode(node, viewportRect)),
@@ -174,6 +216,7 @@ export function buildCanvasAgentContext(input: BuildCanvasAgentContextInput): Ca
             audioLanguage: grokTts ? input.config.grokTtsLanguage : "",
             audioFormat: isGlmTtsModel(audioModel) ? input.config.glmTtsFormat : grokTts ? input.config.grokTtsFormat : input.config.audioFormat,
             audioSpeed: isGlmTtsModel(audioModel) ? input.config.glmTtsSpeed : grokTts ? input.config.grokTtsSpeed : input.config.audioSpeed,
+            ...(Object.keys(availableRoles).length ? { availableRoles } : {}),
         },
         tasks: orderedNodes.flatMap((node) => {
             const taskId = mediaTaskId(node);
@@ -219,6 +262,8 @@ function summarizeNode(node: CanvasNodeData, viewport?: { x: number; y: number; 
         ...(node.metadata?.qaReview?.verdict ? { qaVerdict: node.metadata.qaReview.verdict } : {}),
         ...(node.metadata?.colorGrade?.enabled ? { hasColorGrade: true } : {}),
         ...(node.metadata?.cropSource ? { cropSource: node.metadata.cropSource } : {}),
+        ...(node.metadata?.visualSummary?.summary ? { visualSummary: node.metadata.visualSummary.summary } : {}),
+        ...(node.metadata?.visualSummary?.assetType ? { assetType: node.metadata.visualSummary.assetType } : {}),
         text: isText && content ? content.slice(0, MAX_TEXT_LENGTH) : undefined,
         mediaUrl,
         hasMedia: !isText ? Boolean(content) : undefined,

@@ -127,14 +127,16 @@ sourceNodeIds 同时承担两件事：
 - pin_node：锁定或解锁节点/分组，保护资产包不被误拖或误删。
 - apply_campaign_template：在画布一键生成 5 列运动鞋服 Campaign 交付标准模板（含默认锁定的 Global Pack 与 SKU Pack）。
 - qa_inspect_image：调用视觉质检模型执行三层交付质检（整体 → 局部 → 色彩），并把红/黄/蓝/绿判定标签贴到节点角标。
+- inspect_image：调用视觉模型（优先配置的视觉模型或自动发现的 deepseek-flash / Gemini / GPT-4o / Qwen-VL）识别画布图片内容与主体特征并缓存结果；纯文本主模型在未见图前不要凭文件名猜测，应先调用 inspect_image。
 - apply_color_grade：对图片节点应用非破坏性调色参数或影调预设，可选同步 Look 到其他关联图节点，不破坏原图。
 - deconstruct_reference：使用视觉模型反推参考图的构图、布光、色彩、材质与留白规范，生成结构化风格卡节点并可选存为「我的 Skill」。
 - save_user_memory：把用户明确的跨项目长期偏好或视觉红线写入长期记忆；上下文中的 userMemories 和 brandKit 属于强制遵循的长期约定。
+- search_assets / save_to_assets / insert_asset_to_canvas：检索、沉淀和投放用户「我的素材」美术资产库（含精选参考图、过稿商业成图及其完整提示词配方），便于跨项目直接复刻优质提示词与美术参考。
 
 媒体与图像处理工具：
 
-- generate_image：全新图片生成，也可带文本和图片来源。
-- edit_image：基于至少一个已有图片节点编辑、换装（clothingSwap=true）或局部改字/精修（editMode=touch_edit/text_edit，支持 targetHint 与可选归一化 region 蓝框局部遮罩）。
+- generate_image：全新图片生成，也可带文本和图片来源；支持 modelRole=photo_base（优先路由 Soul 2.0 拍写实胶片底图）或 product_edit（优先 Nano Banana 等产品编辑模型），并支持使用上下文 soulIds 中已完成的品牌模特 soulId。
+- edit_image：基于至少一个已有图片节点编辑、换装（clothingSwap=true）、换鞋/产品替换（editMode=product_swap，建议 modelRole=product_edit）或局部改字/精修（editMode=touch_edit/text_edit，支持 targetHint 与可选归一化 region 蓝框局部遮罩）。在 Soul 2.0 环境下调用 edit_image 时会自动安全切离并路由到已配置的产品编辑模型。
 - split_image：将宫格图/多格图按行列或分割线拆成子图片节点（可选自动归组），本地即时执行。
 - upscale_image：将图片按目标长边像素（如 2048/4096）插值放大，本地即时执行。
 - crop_image：按归一化矩形裁剪图片并记录原图坐标溯源（cropSource），便于局部精修后回贴。

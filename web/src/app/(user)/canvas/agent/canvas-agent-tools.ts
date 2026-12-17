@@ -27,9 +27,13 @@ export const CANVAS_AGENT_ACTION_NAMES = [
     "pin_node",
     "apply_campaign_template",
     "qa_inspect_image",
+    "inspect_image",
     "apply_color_grade",
     "deconstruct_reference",
     "save_user_memory",
+    "search_assets",
+    "save_to_assets",
+    "insert_asset_to_canvas",
     "generate_image",
     "edit_image",
     "split_image",
@@ -103,7 +107,8 @@ const MEDIA_GENERATION_TOOL_NAMES = new Set<CanvasAgentActionName>([
     "generate_audio",
 ]);
 const NODE_TYPES = ["image", "panorama", "text", "config", "video", "audio", "director", "group"];
-const EDIT_MODES = ["general", "touch_edit", "text_edit", "clothing_swap"] as const;
+const EDIT_MODES = ["general", "touch_edit", "text_edit", "clothing_swap", "product_swap"] as const;
+const IMAGE_MODEL_ROLES = ["default", "photo_base", "product_edit"] as const;
 const UPSCALE_ALGORITHMS = ["high", "bilinear", "nearest"] as const;
 const ACTION_NAME_SET = new Set<string>(CANVAS_AGENT_ACTION_NAMES);
 
@@ -140,6 +145,8 @@ const ARG_KEY_ALIASES: Record<string, string> = {
     sync_to_node_ids: "syncToNodeIds",
     save_as_skill: "saveAsSkill",
     skill_name: "skillName",
+    model_role: "modelRole",
+    asset_id: "assetId",
 };
 
 function defineTool(name: CanvasAgentActionName, description: string, properties: Record<string, unknown> = {}, required?: string[]): CanvasAgentToolDefinition {
@@ -266,14 +273,58 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
         ["content"],
     ),
     defineTool(
+        "inspect_image",
+        "使用视觉模型（优先配置的视觉模型或自动发现的 deepseek-flash / Gemini / GPT-4o / Qwen-VL）识别画布图片内容、主体/SKU特征、焦段透视与光影，并将结果缓存到节点元数据。纯文本对话模型在规划提示词或区分产品图与参考图前应先调用。",
+        {
+            nodeId: STRING,
+            question: { type: "string", description: "可选补充提问，例如核对鞋底碳板开窗、检查竞品 Logo 或分析镜头焦段。" },
+            force: { type: "boolean", description: "是否忽略已有视觉缓存重新识图，默认 false。" },
+        },
+        ["nodeId"],
+    ),
+    defineTool(
+        "search_assets",
+        "检索用户「我的素材」美术资产库（含精选参考图、过稿商业成图及其保存的提示词、模型、标签与笔记），用于复用历史优秀提示词配方或找到要投放画布的美术资产。",
+        {
+            keyword: { type: "string", description: "按标题、分类、标签、提示词或备注模糊搜索。" },
+            category: { type: "string", description: "按资产分类筛选（可选）。" },
+            tag: { type: "string", description: "按单个标签筛选（可选）。" },
+            kind: { type: "string", enum: ["image", "text", "video", "audio"], description: "按素材类型筛选，默认不限（美术参考/成图推荐传 image）。" },
+            limit: { type: "integer", minimum: 1, maximum: 30, description: "返回条数上限，默认 10。" },
+        },
+    ),
+    defineTool(
+        "save_to_assets",
+        "将画布中精选的参考图或已生成认可的 OK 成图保存到「我的素材」美术资产库，同时自动保留完整提示词、模型、画幅、质检结果与自定义分类/标签/笔记，方便跨项目复用。",
+        {
+            nodeId: STRING,
+            title: { type: "string", description: "资产名称（可选，默认沿用节点标题）。" },
+            category: { type: "string", description: "资产分类（可选，例如 跑步POP / 科技跑鞋KV / 风格参考 / SKU真相图）。" },
+            tags: { ...STRING_ARRAY, description: "标签数组（可选，例如 [\"3:4\", \"Soul2底图\", \"胶片\"]）。" },
+            notes: { type: "string", description: "使用心得、光影宪章或适用场景备注（可选）。" },
+            prompt: { type: "string", description: "可选覆盖保存的提示词；省略时自动沿用节点自带提示词。" },
+        },
+        ["nodeId"],
+    ),
+    defineTool(
+        "insert_asset_to_canvas",
+        "将 search_assets 查到的美术资产（图片或文本）直接投放到当前画布作为新节点，并保留其保存的提示词，便于立即引用、编辑或变奏。",
+        {
+            assetId: STRING,
+            title: { type: "string", description: "可选自定义节点标题。" },
+        },
+        ["assetId"],
+    ),
+    defineTool(
         "generate_image",
-        "创建图片节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片任务链路。sourceNodeIds 只放真实直接来源，独立生成传空数组；省略时默认沿用本轮引用节点。图片按数组顺序编号为图片1、图片2。",
+        "创建图片节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片任务链路。sourceNodeIds 只放真实直接来源，独立生成传空数组；省略时默认沿用本轮引用节点。图片按数组顺序编号为图片1、图片2。支持 modelRole 指定 photo_base（优先 Soul 2.0 拍真实摄影底图）或 product_edit（优先 Nano Banana 等编辑模型）。",
         {
             prompt: STRING,
             title: STRING,
             sourceNodeIds: STRING_ARRAY,
             size: STRING,
             count: { type: "integer", minimum: 1, maximum: 15 },
+            modelRole: { type: "string", enum: [...IMAGE_MODEL_ROLES], description: "可选模型角色路由：default 沿用默认；photo_base 优先路由至 Soul 2.0 商业底图模型；product_edit 优先路由至 Nano Banana 等产品精确编辑模型。" },
             soulId: { type: "string", description: "模式 B 的已完成 Soul ID。模式 A 不要传。" },
             soulStrength: { type: "number", exclusiveMinimum: 0, maximum: 1, description: "Soul ID 强度，必须大于 0 且不超过 1。省略时为 1。" },
         },
@@ -281,15 +332,16 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
     ),
     defineTool(
         "edit_image",
-        "创建图片编辑节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片编辑链路；至少需要一个真实图片来源节点（省略 sourceNodeIds 时默认沿用本轮引用）。支持 editMode（general/touch_edit/text_edit/clothing_swap）、targetHint 与可选归一化 region 蓝框局部编辑。",
+        "创建图片编辑节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片编辑链路；至少需要一个真实图片来源节点（省略 sourceNodeIds 时默认沿用本轮引用）。支持 editMode（general/touch_edit/text_edit/clothing_swap/product_swap）、targetHint、modelRole 与可选归一化 region 蓝框局部编辑。当当前模型为 Soul 2.0 时会自动安全切离并路由到产品编辑模型（如 Nano Banana）。",
         {
             prompt: STRING,
             title: STRING,
             sourceNodeIds: STRING_ARRAY,
             size: STRING,
             count: { type: "integer", minimum: 1, maximum: 15 },
+            modelRole: { type: "string", enum: [...IMAGE_MODEL_ROLES], description: "可选模型角色路由；换鞋/产品替换/局部精修建议传 product_edit（系统在 Soul 2.0 环境下也会自动安全切换）。" },
             clothingSwap: { type: "boolean", description: "true 时只替换服装，并改用已配置的图片编辑模型。" },
-            editMode: { type: "string", enum: [...EDIT_MODES], description: "编辑模式：general 通用改图，touch_edit 局部点选精修，text_edit 精准改字不毁图，clothing_swap 换装。" },
+            editMode: { type: "string", enum: [...EDIT_MODES], description: "编辑模式：general 通用改图，touch_edit 局部点选精修，text_edit 精准改字不毁图，clothing_swap 换装，product_swap 换鞋/换包/产品替换。" },
             targetHint: { type: "string", description: "局部精修或改字的目标位置/元素说明，例如右下角价格文字、模特左脚鞋面。" },
             region: { ...NORMALIZED_RECT, description: "可选归一化局部区域（0~1），提供后在主参考图上绘制蓝色高亮框走局部遮罩编辑。" },
         },
@@ -585,13 +637,56 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
             };
             break;
         }
+        case "inspect_image": {
+            const force = optionalBoolean(input.force, "force");
+            normalized = {
+                nodeId: requiredString(input.nodeId, "nodeId"),
+                ...(optionalString(input.question) ? { question: optionalString(input.question) } : {}),
+                ...(force === true ? { force: true } : {}),
+            };
+            break;
+        }
+        case "search_assets": {
+            const kind = optionalString(input.kind);
+            if (kind && !["image", "text", "video", "audio"].includes(kind)) throw new Error("kind 必须是 image、text、video 或 audio");
+            normalized = {
+                ...(optionalString(input.keyword) ? { keyword: optionalString(input.keyword) } : {}),
+                ...(optionalString(input.category) ? { category: optionalString(input.category) } : {}),
+                ...(optionalString(input.tag) ? { tag: optionalString(input.tag) } : {}),
+                ...(kind ? { kind } : {}),
+                limit: boundedInteger(input.limit, 1, 30) || 10,
+            };
+            break;
+        }
+        case "save_to_assets": {
+            const tags = optionalStringArray(input.tags, "tags");
+            normalized = {
+                nodeId: requiredString(input.nodeId, "nodeId"),
+                ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
+                ...(optionalString(input.category) ? { category: optionalString(input.category) } : {}),
+                ...(tags?.length ? { tags } : {}),
+                ...(optionalString(input.notes) ? { notes: optionalString(input.notes) } : {}),
+                ...(optionalString(input.prompt) ? { prompt: optionalString(input.prompt) } : {}),
+            };
+            break;
+        }
+        case "insert_asset_to_canvas": {
+            normalized = {
+                assetId: requiredString(input.assetId, "assetId"),
+                ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
+            };
+            break;
+        }
         case "generate_image":
         case "edit_image": {
             const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
             const clothingSwap = optionalBoolean(input.clothingSwap, "clothingSwap");
             const rawEditMode = optionalString(input.editMode);
-            if (rawEditMode && !EDIT_MODES.includes(rawEditMode as (typeof EDIT_MODES)[number])) throw new Error("editMode 必须是 general、touch_edit、text_edit 或 clothing_swap");
+            if (rawEditMode && !EDIT_MODES.includes(rawEditMode as (typeof EDIT_MODES)[number])) throw new Error("editMode 必须是 general、touch_edit、text_edit、clothing_swap 或 product_swap");
             const editMode = rawEditMode as (typeof EDIT_MODES)[number] | "";
+            const rawModelRole = optionalString(input.modelRole);
+            if (rawModelRole && !IMAGE_MODEL_ROLES.includes(rawModelRole as (typeof IMAGE_MODEL_ROLES)[number])) throw new Error("modelRole 必须是 default、photo_base 或 product_edit");
+            const modelRole = rawModelRole as (typeof IMAGE_MODEL_ROLES)[number] | "";
             const effectiveClothingSwap = clothingSwap === true || editMode === "clothing_swap";
             if (actionName === "generate_image" && effectiveClothingSwap) throw new Error("换装请使用 edit_image，并设置 clothingSwap");
             if (actionName === "edit_image" && sourceNodeIds && !sourceNodeIds.length) throw new Error("edit_image 缺少图片来源节点");
@@ -605,6 +700,7 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
                 ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
                 ...(optionalString(input.size) ? { size: optionalString(input.size) } : {}),
                 ...(boundedInteger(input.count, 1, 15) ? { count: boundedInteger(input.count, 1, 15) } : {}),
+                ...(modelRole ? { modelRole } : {}),
                 ...(soulId ? { soulId } : {}),
                 ...(soulStrength !== undefined ? { soulStrength } : {}),
                 ...(effectiveClothingSwap ? { clothingSwap: true } : {}),
@@ -831,9 +927,13 @@ export function canvasAgentActionLabel(action: CanvasAgentAction, catalog?: Arra
         pin_node: "正在更新节点锁定状态",
         apply_campaign_template: "正在插入 Campaign 标准模板",
         qa_inspect_image: "正在执行三层 QA 视觉快检",
+        inspect_image: "正在识图分析画布素材",
         apply_color_grade: "正在应用非破坏性调色",
         deconstruct_reference: "正在反推参考图视觉风格",
         save_user_memory: "正在保存跨项目长期记忆",
+        search_assets: "正在检索美术资产库",
+        save_to_assets: "正在保存到美术资产库",
+        insert_asset_to_canvas: "正在投放美术资产到画布",
         generate_image: "正在创建图片节点",
         edit_image: "正在创建图片编辑节点",
         split_image: "正在切分图片",
@@ -858,7 +958,7 @@ export function isCanvasAgentMediaAction(action: CanvasAgentAction) {
 }
 
 export function userLikelyRequestedCanvasAction(text: string) {
-    return /(?:创建|新增|插入|修改|更新|删除|连接|连线|分组|整理|生成|生图|改图|切图|拆图|裁剪|放大|拼回|多角度|换角度|换装|调色|反推|记住|锁定|模板|质检|快检|执行|拆成|拆分|放到画布|开始做|(?:做|制作|添加|补充|移除|去掉).{0,8}(?:视频|音频|配音|旁白))/i.test(text);
+    return /(?:创建|新增|插入|修改|更新|删除|连接|连线|分组|整理|生成|生图|改图|切图|拆图|裁剪|放大|拼回|多角度|换角度|换装|换鞋|调色|反推|记住|锁定|模板|质检|快检|看图|识图|素材库|资产库|入库|存到素材|执行|拆成|拆分|放到画布|开始做|(?:做|制作|添加|补充|移除|去掉).{0,8}(?:视频|音频|配音|旁白))/i.test(text);
 }
 
 function extractJsonObject(content: string) {

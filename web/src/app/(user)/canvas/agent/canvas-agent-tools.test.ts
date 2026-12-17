@@ -5,6 +5,7 @@ import { CanvasNodeType } from "../types";
 import { buildCampaignTemplateNodes } from "../utils/canvas-campaign-template";
 import { applyColorGradeToRgba, DEFAULT_COLOR_GRADE, parseCubeLut, sampleCubeLut } from "../utils/canvas-color-grade";
 import { parseCanvasQaResult } from "@/services/api/canvas-qa";
+import { isVisionCapableModel, parseImageInspectionResult, resolveVisionModelConfig } from "@/services/api/canvas-image-inspect";
 import { parseDeconstructedReference } from "@/services/api/canvas-reference-deconstruct";
 import { sanitizeDiagnosticText } from "@/lib/bug-diagnostics";
 import { buildCanvasAgentContext } from "./canvas-agent-context";
@@ -373,4 +374,53 @@ test("buildCanvasAgentContext injects userMemories, brandKit, and node hasColorG
     assert.equal(ctx.nodes[0].hasColorGrade, true);
     assert.equal(ctx.userMemories?.length, 1);
     assert.equal(ctx.brandKit?.name, "AeroStride");
+});
+
+test("DeepSeek vision models are recognized and auto-discovered for pure-text DeepSeek main models", () => {
+    assert.equal(isVisionCapableModel("deepseek-flash"), true);
+    assert.equal(isVisionCapableModel("deepseek-v4-flash"), true);
+    assert.equal(isVisionCapableModel("deepseek-v4.1-flash"), true);
+    assert.equal(isVisionCapableModel("deepseek-vl2"), true);
+    assert.equal(isVisionCapableModel("deepseek-ocr"), true);
+    assert.equal(isVisionCapableModel("deepseek-chat"), false);
+    assert.equal(isVisionCapableModel("deepseek-reasoner"), false);
+
+    const resolved = resolveVisionModelConfig({
+        channelMode: "local",
+        model: "deepseek-chat",
+        textModel: "deepseek-chat",
+        textChannelId: "ds",
+        activeChannelId: "ds",
+        localChannels: [
+            { id: "ds", protocol: "openai", name: "DeepSeek", baseUrl: "https://api.deepseek.com", apiKey: "k", models: ["deepseek-chat", "deepseek-reasoner", "deepseek-flash"] },
+        ],
+    } as never);
+    assert.equal(resolved?.model, "deepseek-flash");
+    assert.equal(resolved?.channelId, "ds");
+
+    const parsed = parseImageInspectionResult('{"assetType":"sku_product","summary":"白银碳板跑鞋外侧平视图","subject":"白银网面","composition":"平视棚拍","lighting":"柔和棚光","palette":"白银黑","details":"鞋底三孔碳板"}', "deepseek-flash");
+    assert.equal(parsed.assetType, "sku_product");
+    assert.equal(parsed.model, "deepseek-flash");
+});
+
+test("vision, asset library, and dual-role modelRole tools normalize cleanly", () => {
+    const inspect = normalizeCanvasAgentAction("inspect_image", { node_id: "img-1", question: "检查碳板", force: "true" }, "in1");
+    assert.deepEqual(inspect.arguments, { nodeId: "img-1", question: "检查碳板", force: true });
+    assert.equal(canvasAgentActionLabel(inspect), "正在识图分析画布素材");
+
+    const search = normalizeCanvasAgentAction("search_assets", { keyword: "跑鞋", kind: "image", limit: "8" }, "sa1");
+    assert.deepEqual(search.arguments, { keyword: "跑鞋", kind: "image", limit: 8 });
+
+    const save = normalizeCanvasAgentAction("save_to_assets", { node_id: "img-2", category: "过稿成图", tags: "3:4", notes: "夕阳侧逆光" }, "sv1");
+    assert.deepEqual(save.arguments, { nodeId: "img-2", category: "过稿成图", tags: ["3:4"], notes: "夕阳侧逆光" });
+
+    const insert = normalizeCanvasAgentAction("insert_asset_to_canvas", { asset_id: "a1", title: "参考底图" }, "ia1");
+    assert.deepEqual(insert.arguments, { assetId: "a1", title: "参考底图" });
+
+    const photo = normalizeCanvasAgentAction("generate_image", { prompt: "10mm road shot", model_role: "photo_base" }, "pb1");
+    assert.equal(photo.arguments.modelRole, "photo_base");
+
+    const swap = normalizeCanvasAgentAction("edit_image", { prompt: "换上白银跑鞋", edit_mode: "product_swap", model_role: "product_edit" }, "ps1");
+    assert.equal(swap.arguments.editMode, "product_swap");
+    assert.equal(swap.arguments.modelRole, "product_edit");
 });

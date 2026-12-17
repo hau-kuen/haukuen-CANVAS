@@ -6,6 +6,7 @@ import {
     requestCanvasAgentCheckpoint,
     requestCanvasAgentTurn,
 } from "@/services/api/canvas-agent";
+import { isVisionCapableModel } from "@/services/api/canvas-image-inspect";
 import type { AiConfig } from "@/stores/use-config-store";
 import type {
     CanvasAgentContent,
@@ -436,9 +437,8 @@ function buildUserContent(text: string, references: CanvasAssistantReference[], 
     return [{ type: "text", text: text + referenceText + imageOrderText }, ...images];
 }
 
-function supportsCanvasAgentImageInput(modelName: string) {
-    const model = modelName.trim().toLowerCase();
-    return model === "mimo-v2.5" || /gpt-(?:4o|4\.1|5)|(?:^|[\\/_-])o[134](?:[\\/_-]|$)|gemini|claude|qwen.*(?:vl|vision)|glm-4v|pixtral|llava|internvl|deepseek.*vl|vision/.test(model);
+export function supportsCanvasAgentImageInput(modelName: string) {
+    return isVisionCapableModel(modelName);
 }
 
 function persistCanvasAgentProtocolMessages(messages: CanvasAgentProtocolMessage[]) {

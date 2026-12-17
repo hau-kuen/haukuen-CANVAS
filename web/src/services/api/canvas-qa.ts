@@ -108,7 +108,7 @@ export async function inspectCanvasImageQa(input: {
     if (!model) throw new Error("请先在 Agent 设置或全局设置中配置支持视觉输入的质检模型");
 
     const targetDataUrl = await resolveImageDataUrl(input.imageUrl, input.storageKey);
-    const refEntries = input.referenceImages?.length
+    const refEntries: Array<{ url: string; storageKey?: string }> = input.referenceImages?.length
         ? input.referenceImages
         : (input.referenceUrls || []).map((url) => ({ url }));
     const refDataUrls = (

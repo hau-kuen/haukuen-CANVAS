@@ -376,23 +376,25 @@ test("buildCanvasAgentContext injects userMemories, brandKit, and node hasColorG
     assert.equal(ctx.brandKit?.name, "AeroStride");
 });
 
-test("DeepSeek vision models are recognized and auto-discovered for pure-text DeepSeek main models", () => {
+test("DeepSeek vision models are recognized and auto-discovered for pure-text main models", () => {
     assert.equal(isVisionCapableModel("deepseek-flash"), true);
     assert.equal(isVisionCapableModel("deepseek-v4-flash"), true);
     assert.equal(isVisionCapableModel("deepseek-v4.1-flash"), true);
+    assert.equal(isVisionCapableModel("deepseek-chat"), true);
+    assert.equal(isVisionCapableModel("deepseek-reasoner"), true);
     assert.equal(isVisionCapableModel("deepseek-vl2"), true);
     assert.equal(isVisionCapableModel("deepseek-ocr"), true);
-    assert.equal(isVisionCapableModel("deepseek-chat"), false);
-    assert.equal(isVisionCapableModel("deepseek-reasoner"), false);
+    assert.equal(isVisionCapableModel("deepseek-v4-pro"), false);
+    assert.equal(isVisionCapableModel("deepseek-coder"), false);
 
     const resolved = resolveVisionModelConfig({
         channelMode: "local",
-        model: "deepseek-chat",
-        textModel: "deepseek-chat",
+        model: "deepseek-v4-pro",
+        textModel: "deepseek-v4-pro",
         textChannelId: "ds",
         activeChannelId: "ds",
         localChannels: [
-            { id: "ds", protocol: "openai", name: "DeepSeek", baseUrl: "https://api.deepseek.com", apiKey: "k", models: ["deepseek-chat", "deepseek-reasoner", "deepseek-flash"] },
+            { id: "ds", protocol: "openai", name: "DeepSeek", baseUrl: "https://api.deepseek.com", apiKey: "k", models: ["deepseek-v4-pro", "deepseek-chat", "deepseek-flash"] },
         ],
     } as never);
     assert.equal(resolved?.model, "deepseek-flash");

@@ -32,7 +32,7 @@ export function isVisionCapableModel(modelName: string) {
     if (!model) return false;
     return (
         model === "mimo-v2.5"
-        || /deepseek[-_/](?:v4(?:\.\d+)?[-_/])?flash/.test(model)
+        || /deepseek[-_/](?:chat|reasoner|(?:v4(?:\.\d+)?[-_/])?flash)/.test(model)
         || /deepseek.*(?:vl|vision|ocr)/.test(model)
         || /gpt-(?:4o|4\.1|5)/.test(model)
         || /(?:^|[\\/_-])o[134](?:[\\/_-]|$)/.test(model)
@@ -46,12 +46,13 @@ export function isVisionCapableModel(modelName: string) {
 function visionModelRank(model: string) {
     const name = model.trim().toLowerCase();
     if (/deepseek[-_/](?:v4(?:\.\d+)?[-_/])?flash/.test(name)) return 0;
-    if (/gemini/.test(name)) return 1;
-    if (/gpt-(?:4\.1|4o|5)/.test(name)) return 2;
-    if (/qwen.*(?:vl|vision)/.test(name)) return 3;
-    if (/claude/.test(name)) return 4;
-    if (/deepseek.*(?:vl|vision)/.test(name)) return 5;
-    return 6;
+    if (/deepseek[-_/](?:chat|reasoner)/.test(name)) return 1;
+    if (/gemini/.test(name)) return 2;
+    if (/gpt-(?:4\.1|4o|5)/.test(name)) return 3;
+    if (/qwen.*(?:vl|vision)/.test(name)) return 4;
+    if (/claude/.test(name)) return 5;
+    if (/deepseek.*(?:vl|vision)/.test(name)) return 6;
+    return 7;
 }
 
 export function findConfiguredVisionTarget(config: AiConfig): { model: string; channelId: string } | null {

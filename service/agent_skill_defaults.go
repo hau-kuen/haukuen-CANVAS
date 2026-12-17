@@ -31,8 +31,17 @@ type defaultAgentSkillPackage struct {
 	Files       []model.AgentSkillFile
 }
 
-// 这一版新增的默认 Skill。升级基线只补它；当时已经不在库里的旧默认 Skill 视为用户删过，不再自动加回。
+// 这一版新增的默认 Skill。升级基线只补它们；当时已经不在库里的旧默认 Skill 视为用户删过，不再自动加回。
 const newlyAddedDefaultAgentSkillRoot = "skills/soul-street-outfit.md"
+
+func isNewlyAddedDefaultAgentSkillRoot(root string) bool {
+	switch root {
+	case newlyAddedDefaultAgentSkillRoot, "skills/sport-concept-diverge.md", "skills/sport-qa-gate.md":
+		return true
+	default:
+		return false
+	}
+}
 
 // EnsureDefaultAgentSkills 在数据库首次初始化时导入全部默认 Skill。
 // 之后每次启动只补齐新增加的默认 Skill，不覆盖已有内容，也不恢复升级前已经缺失的旧默认 Skill。
@@ -137,7 +146,7 @@ func newDefaultAgentSkill(item defaultAgentSkillPackage, sort int, current strin
 func baselineMissingLegacyDefaultAgentSkills(packages []defaultAgentSkillPackage, present map[string]struct{}) error {
 	ids := make([]string, 0)
 	for _, item := range packages {
-		if item.Root == newlyAddedDefaultAgentSkillRoot {
+		if isNewlyAddedDefaultAgentSkillRoot(item.Root) {
 			continue
 		}
 		id := defaultAgentSkillID(item.Root)

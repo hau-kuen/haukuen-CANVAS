@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { Download, Ellipsis, Image as ImageIcon, Info, MessageSquare, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Star, Tag, Trash2, Upload, Video } from "lucide-react";
+import { Download, Ellipsis, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Pin, PinOff, Plus, RefreshCw, Scissors, Settings2, ShieldCheck, Sliders, Star, Tag, Trash2, Upload, Video, Wand2 } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
@@ -33,6 +33,11 @@ type CanvasNodeHoverToolbarProps = {
     onUploadImageToCloud: (node: CanvasNodeData) => void;
     onMaskEdit: (node: CanvasNodeData) => void;
     onCrop: (node: CanvasNodeData) => void;
+    onCompositeBack?: (node: CanvasNodeData) => void;
+    onQaInspect?: (node: CanvasNodeData) => void;
+    onColorGrade?: (node: CanvasNodeData) => void;
+    onDeconstructReference?: (node: CanvasNodeData) => void;
+    onTogglePin?: (node: CanvasNodeData) => void;
     onSplit: (node: CanvasNodeData) => void;
     onUpscale: (node: CanvasNodeData) => void;
     onSuperResolve: (node: CanvasNodeData) => void;
@@ -74,6 +79,11 @@ export function CanvasNodeHoverToolbar({
     onUploadImageToCloud,
     onMaskEdit,
     onCrop,
+    onCompositeBack,
+    onQaInspect,
+    onColorGrade,
+    onDeconstructReference,
+    onTogglePin,
     onSplit,
     onUpscale,
     onSuperResolve,
@@ -158,6 +168,14 @@ export function CanvasNodeHoverToolbar({
     }
 
     const baseToolbarTools: ToolbarTool[] = [
+        ...(onTogglePin ? [{
+            id: "pin",
+            title: node.metadata?.pinned ? "解除位置锁定" : "锁定节点位置（防误拖、防排版打乱、防误删）",
+            label: node.metadata?.pinned ? "解锁" : "锁定",
+            icon: node.metadata?.pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />,
+            active: Boolean(node.metadata?.pinned),
+            onClick: () => onTogglePin(node),
+        }] : []),
         { id: "info", title: "查看节点信息", label: "信息", icon: <Info className="size-4" />, onClick: () => onInfo(node) },
         { id: "delete", title: "移除节点", label: "删除", icon: <Trash2 className="size-4" />, onClick: () => onDelete(node), danger: true },
     ];
@@ -193,7 +211,64 @@ export function CanvasNodeHoverToolbar({
         ...(hasImage ? imageTools.map((tool) => ({ id: tool.id, title: tool.title, label: tool.label, icon: tool.icon, active: tool.active, onClick: tool.onClick })) : []),
     ];
     const imageToolOrder: ImageQuickToolId[] = ["tag", "saveAsset", "split", "maskEdit", "crop", "download", "view"];
-    const toolbarTools = hasImage ? imageToolOrder.filter((id) => quickImageToolIdSet.has(id)).map((id) => nodeToolbarTools.find((tool) => tool.id === id)).filter((tool): tool is ToolbarTool => Boolean(tool)) : [...baseToolbarTools, ...nodeToolbarTools];
+    const pinImageTool: ToolbarTool | null = onTogglePin
+        ? {
+            id: "pin",
+            title: node.metadata?.pinned ? "解除位置锁定" : "锁定节点位置",
+            label: node.metadata?.pinned ? "解锁" : "锁定",
+            icon: node.metadata?.pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />,
+            active: Boolean(node.metadata?.pinned),
+            onClick: () => onTogglePin(node),
+        }
+        : null;
+    const qaTool: ToolbarTool | null = hasImage && onQaInspect
+        ? {
+            id: "qaInspect",
+            title: "执行三层商业交付 QA 视觉快检（整体 → 局部 → 色彩）",
+            label: "QA 快检",
+            icon: <ShieldCheck className="size-4" />,
+            active: Boolean(node.metadata?.qaReview),
+            onClick: () => onQaInspect(node),
+        }
+        : null;
+    const compositeBackTool: ToolbarTool | null = hasImage && node.metadata?.cropSource && onCompositeBack
+        ? {
+            id: "compositeBack",
+            title: "按原裁切区域将局部修复结果羽化拼回原图",
+            label: "拼回原图",
+            icon: <Layers className="size-4" />,
+            onClick: () => onCompositeBack(node),
+        }
+        : null;
+    const colorGradeTool: ToolbarTool | null = hasImage && onColorGrade
+        ? {
+            id: "colorGrade",
+            title: "非破坏性调色、.cube 3D LUT、主体保护画笔与同组 Look 同步",
+            label: "调色",
+            icon: <Sliders className="size-4" />,
+            active: Boolean(node.metadata?.colorGrade?.enabled),
+            onClick: () => onColorGrade(node),
+        }
+        : null;
+    const deconstructTool: ToolbarTool | null = hasImage && onDeconstructReference
+        ? {
+            id: "deconstructReference",
+            title: "反推参考图的构图/布光/色彩/材质规则卡，支持一键沉淀为我的 Skill",
+            label: "反推 Skill",
+            icon: <Wand2 className="size-4" />,
+            onClick: () => onDeconstructReference(node),
+        }
+        : null;
+    const toolbarTools = hasImage
+        ? [
+            ...(pinImageTool ? [pinImageTool] : []),
+            ...(qaTool ? [qaTool] : []),
+            ...(colorGradeTool ? [colorGradeTool] : []),
+            ...(deconstructTool ? [deconstructTool] : []),
+            ...(compositeBackTool ? [compositeBackTool] : []),
+            ...imageToolOrder.filter((id) => quickImageToolIdSet.has(id)).map((id) => nodeToolbarTools.find((tool) => tool.id === id)).filter((tool): tool is ToolbarTool => Boolean(tool)),
+        ]
+        : [...baseToolbarTools, ...nodeToolbarTools];
     const selectableImageToolbarTools = [...baseToolbarTools, ...nodeToolbarTools].filter((tool) => tool.id !== "retry" && tool.id !== "uploadImageToCloud") as ImageToolbarSettingsTool[];
 
     const closeImageToolSettings = () => {

@@ -486,3 +486,57 @@ RunningHub/ComfyUI 不加入上述普通模型筛选：系统工作流公开列�
 | `admin_adjust` | 后台手动调整 |
 | `ai_consume` | 调用后端模型接口消费 |
 | `ai_refund` | 后端模型接口调用失败返还 |
+
+### bug_reports
+
+用户一键报错与程序自检记录表。支持登录用户与未登录本地用户提交；提交后落库留底，并按环境变量配置自动推送至开发者邮箱（SMTP）或群机器人 Webhook（飞书/钉钉/企业微信/通用）。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 主键，格式 `bug_...` |
+| `user_id` | string | 提交人用户 ID，未登录为空 |
+| `user_display_name` | string | 提交人显示名 |
+| `contact` | string | 可选联系方式 |
+| `category` | string | 问题分类（`canvas`/`agent`/`model`/`ui`/`other`） |
+| `title` | string | 一句话标题 |
+| `description` | text | 用户描述的现象与复现步骤（已脱敏） |
+| `diagnosis` | text | 程序自动自检定位摘要 |
+| `diagnostics_json` | text | 脱敏后的前端与画布诊断 JSON |
+| `app_version` | string | 上报时的应用版本号 |
+| `page_url` | string | 发生问题的脱敏页面地址 |
+| `notify_status` | string | 推送状态（`saved_only` / `webhook:sent` / `email:sent` 等） |
+| `status` | string | 处理状态（默认 `open`） |
+| `created_at` | string | 创建时间 |
+
+### user_memories
+
+用户跨画布项目的长期记忆表。启用的记录会自动注入 Canvas Agent 上下文；未登录用户自动降级保存在浏览器 `localforage`，不写入该表。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 主键，格式 `mem_...` |
+| `owner_user_id` | string | 所属用户 ID（索引） |
+| `category` | string | 分类：`preference` / `style` / `avoid` / `workflow` |
+| `title` | string | 记忆标题（最多 120 字） |
+| `content` | text | 长期规则/偏好正文（最多 4000 字） |
+| `enabled` | boolean | 是否启用注入（索引） |
+| `created_at` | string | 创建时间 |
+| `updated_at` | string | 更新时间 |
+
+### brand_kits
+
+用户跨项目品牌资产包表。标记为 `is_default=true` 的默认品牌包会自动注入 Canvas Agent 上下文，并支持一键投放为画布锁定规范卡；未登录用户自动降级保存在浏览器 `localforage`。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 主键，格式 `brand_...` |
+| `owner_user_id` | string | 所属用户 ID（索引） |
+| `name` | string | 品牌或系列名称（最多 120 字） |
+| `summary` | text | 品牌视觉基调与核心材质描述 |
+| `palette_json` | text | 规范化 JSON 字符串数组形式的核心色板 |
+| `tone` | text | 光影与镜头偏好 |
+| `forbidden` | text | 品牌红线禁区 |
+| `logo_notes` | text | Logo 与版式留白规范 |
+| `is_default` | boolean | 是否设为默认生效品牌（同用户保存为 true 时事务内自动清除其他默认标记） |
+| `created_at` | string | 创建时间 |
+| `updated_at` | string | 更新时间 |

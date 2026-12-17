@@ -1,7 +1,7 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Button, Segmented, Switch } from "antd";
-import { CircleDot, Eraser, Globe2, Grid2x2, Hand, Image as ImageIcon, Info, Layers3, Library, Moon, MousePointer2, Music2, Palette, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
+import { BookOpen, Bug, CircleDot, Eraser, Globe2, Grid2x2, Hand, Image as ImageIcon, Info, Layers3, LayoutTemplate, Library, Moon, MousePointer2, Music2, Palette, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
 
 import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme, type CanvasTheme } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -31,6 +31,9 @@ export function CanvasToolbar({
     onBackgroundModeChange,
     onShowImageInfoChange,
     onOpenMyAssets,
+    onApplyCampaignTemplate,
+    onOpenGuide,
+    onReportBug,
 }: {
     selectedCount: number;
     canvasTool: "select" | "pan";
@@ -55,6 +58,9 @@ export function CanvasToolbar({
     onBackgroundModeChange: (mode: CanvasBackgroundMode) => void;
     onShowImageInfoChange: (show: boolean) => void;
     onOpenMyAssets: () => void;
+    onApplyCampaignTemplate?: () => void;
+    onOpenGuide?: () => void;
+    onReportBug?: () => void;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
     const colorTheme = useThemeStore((state) => state.theme);
@@ -137,6 +143,11 @@ export function CanvasToolbar({
                 <ToolbarButton id="tool-assets" label="我的素材" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onOpenMyAssets}>
                     <Library className="size-4.5" />
                 </ToolbarButton>
+                {onApplyCampaignTemplate ? (
+                    <ToolbarButton id="tool-campaign" label="Campaign 模板" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onApplyCampaignTemplate}>
+                        <LayoutTemplate className="size-4.5" />
+                    </ToolbarButton>
+                ) : null}
                 <ToolbarButton
                     id="tool-style"
                     label="画布外观"
@@ -167,6 +178,16 @@ export function CanvasToolbar({
                 <ToolbarButton id="tool-clear" label="清空画布" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onClear} danger>
                     <Eraser className="size-4.5" />
                 </ToolbarButton>
+                {onOpenGuide ? (
+                    <ToolbarButton id="tool-guide" label="使用说明" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onOpenGuide}>
+                        <BookOpen className="size-4.5" />
+                    </ToolbarButton>
+                ) : null}
+                {onReportBug ? (
+                    <ToolbarButton id="tool-bug" label="一键报错" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onReportBug}>
+                        <Bug className="size-4.5" />
+                    </ToolbarButton>
+                ) : null}
             </div>
 
             {uploadOpen ? (
@@ -366,9 +387,12 @@ function toolLabel(id: string) {
     if (id === "tool-config") return "生成配置";
     if (id === "tool-upload") return "上传素材";
     if (id === "tool-assets") return "我的素材";
+    if (id === "tool-campaign") return "Campaign 5列模板";
     if (id === "tool-style") return "画布外观";
     if (id === "tool-delete") return "删除选中";
     if (id === "tool-clear") return "清空画布";
+    if (id === "tool-guide") return "使用说明（鞋服 KV/POP 案例）";
+    if (id === "tool-bug") return "一键报错 / 自检";
     return "";
 }
 

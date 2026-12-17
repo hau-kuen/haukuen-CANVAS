@@ -32,6 +32,48 @@ export type CameraControlOptions = {
     aperture: number;
 };
 
+export type CanvasCropSource = {
+    nodeId: string;
+    rect: { x: number; y: number; width: number; height: number };
+};
+
+export type CanvasNodeQaVerdict = "reject_base" | "fix_local" | "fix_color" | "pass";
+
+export type CanvasNodeQaReview = {
+    verdict: CanvasNodeQaVerdict;
+    summary: string;
+    issues: string[];
+    nextAction: string;
+    checkedAt: string;
+    model?: string;
+};
+
+export type CanvasNodeInputSnapshot = {
+    capturedAt: number;
+    prompt?: string;
+    model?: string;
+    referenceNodeIds?: string[];
+    cropRect?: { x: number; y: number; width: number; height: number };
+};
+
+export type CanvasNodeColorGrade = {
+    enabled: boolean;
+    exposure: number;
+    contrast: number;
+    saturation: number;
+    temperature: number;
+    tint: number;
+    highlights: number;
+    shadows: number;
+    grain: number;
+    lutName?: string;
+    lutSize?: number;
+    lutCubeText?: string;
+    lutStrength?: number;
+    protectMaskDataUrl?: string;
+    referenceLookNodeId?: string;
+};
+
 export type CanvasNodeMetadata = {
     content?: string;
     groupId?: string;
@@ -118,6 +160,22 @@ export type CanvasNodeMetadata = {
     panoramaFinalPrompt?: string;
     panoramaProjection?: "equirectangular";
     directorProject?: unknown;
+    cropSource?: CanvasCropSource;
+    pinned?: boolean;
+    qaReview?: CanvasNodeQaReview;
+    inputSnapshot?: CanvasNodeInputSnapshot;
+    colorGrade?: CanvasNodeColorGrade;
+    visualSummary?: {
+        summary: string;
+        assetType?: string;
+        subject?: string;
+        composition?: string;
+        lighting?: string;
+        palette?: string;
+        details?: string;
+        model?: string;
+        inspectedAt: string;
+    };
 };
 
 export type CanvasDirectorPanorama = {
@@ -171,7 +229,7 @@ export type CanvasAssistantReference = {
 
 export type InsertAssetPayload =
     | { kind: "text"; content: string; title: string; assetId?: string; source?: "asset" | "library" }
-    | { kind: "image"; dataUrl: string; title: string; storageKey?: string; assetId?: string; width?: number; height?: number; bytes?: number; mimeType?: string; source?: "asset" | "library" }
+    | { kind: "image"; dataUrl: string; title: string; prompt?: string; storageKey?: string; assetId?: string; width?: number; height?: number; bytes?: number; mimeType?: string; source?: "asset" | "library" }
     | { kind: "video"; url: string; title: string; storageKey?: string; assetId?: string; width?: number; height?: number; bytes?: number; mimeType?: string; source?: "asset" | "library" }
     | { kind: "audio"; url: string; title: string; storageKey?: string; assetId?: string; bytes?: number; mimeType?: string; durationMs?: number; source?: "asset" | "library" };
 
@@ -191,6 +249,7 @@ export type CanvasAssistantImage = {
     id: string;
     dataUrl: string;
     storageKey?: string;
+    title?: string;
     prompt: string;
     source?: "asset" | "library";
 };
@@ -223,6 +282,8 @@ export type CanvasAgentConfig = {
     textStreaming?: boolean;
     textReasoningEnabled?: boolean;
     autoGenerateMedia: boolean;
+    visionModel?: string;
+    visionChannelId?: string;
     imageQuality: string;
     imageSize: string;
     videoQuality: string;

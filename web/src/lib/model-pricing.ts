@@ -62,21 +62,37 @@ const PRICES: Record<string, PriceEntry> = {
     },
 };
 
+/** 视频计价的单位标记（价格表以 10 秒为基准）。 */
+export const VIDEO_UNIT = "10秒";
+
 export function creditsToCny(credits: number) {
     return credits / CREDITS_PER_CNY;
 }
 
-/** 人民币展示：<0.1 保留 3 位有效小数，>=0.1 保留 2 位。 */
+/**
+ * 人民币展示：统一按 3 位小数四舍五入后裁掉尾零，如 ¥0.048 / ¥0.08 / ¥0.8 / ¥1.44。
+ * 非有限数 / 非正数一律返回空串（规格 1.9：不显示价格，也不显示 ¥0）。
+ */
 export function formatCny(credits: number) {
+    if (!Number.isFinite(credits) || credits <= 0) return "";
     const cny = creditsToCny(credits);
-    if (cny < 0.01) return `¥${cny.toFixed(4)}`;
-    if (cny < 0.1) return `¥${cny.toFixed(3)}`;
-    return `¥${cny.toFixed(2)}`;
+    if (!Number.isFinite(cny)) return "";
+    // 只裁小数部分的尾零（"0.000" 里的 0 不能当成尾零一起裁掉）
+    let text = cny.toFixed(3);
+    if (text.includes(".")) text = text.replace(/0+$/, "").replace(/\.$/, "");
+    // 3 位精度下被舍成 0 时不显示「¥0」，给一个区间下界
+    return Number(text) > 0 ? `¥${text}` : "¥<0.001";
 }
 
-/** 积分 + 人民币，如「600点 ≈¥0.048」。 */
+/** 积分 + 人民币，如「600点 ≈¥0.048」；无有效价格时返回空串。 */
 export function formatCreditsPrice(credits: number) {
-    return `${credits}点 ≈${formatCny(credits)}`;
+    const money = formatCny(credits);
+    return money ? `${credits}点 ≈${money}` : "";
+}
+
+/** 该模型是否按视频时长计价（价格表里 unit 为「10秒」）。 */
+export function isVideoPriced(model: string) {
+    return modelPriceEntry(model)?.unit === VIDEO_UNIT;
 }
 
 export function modelPriceEntry(model: string): PriceEntry | undefined {
@@ -92,15 +108,22 @@ export function modelPriceEntry(model: string): PriceEntry | undefined {
 export function modelPriceLabel(model: string): string {
     const entry = modelPriceEntry(model);
     if (!entry) return "";
-    const base = `${formatCreditsPrice(entry.credits)}`;
+    const base = formatCreditsPrice(entry.credits);
+    if (!base) return "";
     return entry.unit && entry.unit !== "次" ? `${base}/${entry.unit}` : base;
 }
 
-/** 视频模型按分辨率给价，用于参数面板或提示。 */
-export function videoResolutionPrice(model: string, resolution: string): number | undefined {
+/** 视频模型按分辨率 + 实际时长给积分（价格表以 10 秒为基准）。 */
+export function videoCredits(model: string, resolution: string, seconds: number): number | undefined {
     const entry = modelPriceEntry(model);
-    if (!entry?.variants) return undefined;
-    return entry.variants[resolution];
+    const per10 = entry?.variants?.[resolution];
+    if (!per10 || !Number.isFinite(seconds) || seconds <= 0) return undefined;
+    return Math.round((per10 * seconds) / 10);
+}
+
+/** 视频模型按分辨率给 10 秒档积分。 */
+export function videoResolutionPrice(model: string, resolution: string): number | undefined {
+    return videoCredits(model, resolution, 10);
 }
 
 /** 该模型是否已有价格数据（没有就不显示标签，避免显示错误价格）。 */

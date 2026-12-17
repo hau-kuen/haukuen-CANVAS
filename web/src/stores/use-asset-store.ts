@@ -45,6 +45,8 @@ const ASSET_STORE_KEY = "infinite-canvas:asset_store";
 let activeAssetSyncToken = "";
 let accountAssetSyncEnabled = false;
 let isHydratingAccountAssets = false;
+let isSyncingAccountAssets = false;
+let localAssetMutationVersion = 0;
 let syncTimer: number | null = null;
 
 type AssetSnapshot = { assets: Asset[] };
@@ -83,17 +85,21 @@ export const useAssetStore = create<AssetStore>()(
             addAsset: (asset) => {
                 const now = new Date().toISOString();
                 const id = nanoid();
+                localAssetMutationVersion += 1;
                 set((state) => ({ assets: [{ ...asset, id, createdAt: now, updatedAt: now } as Asset, ...state.assets] }));
                 scheduleAssetSync(get);
                 return id;
             },
-            updateAsset: (id, patch) =>
+            updateAsset: (id, patch) => {
+                localAssetMutationVersion += 1;
                 set((state) => {
                     const assets = state.assets.map((asset) => (asset.id === id ? ({ ...asset, ...patch, updatedAt: new Date().toISOString() } as Asset) : asset));
                     window.setTimeout(() => scheduleAssetSync(get), 0);
                     return { assets };
-                }),
-            removeAsset: (id) =>
+                });
+            },
+            removeAsset: (id) => {
+                localAssetMutationVersion += 1;
                 set((state) => {
                     const deletedAsset = state.assets.find((asset) => asset.id === id);
                     const assets = state.assets.filter((asset) => asset.id !== id);
@@ -171,19 +177,28 @@ export const useAssetStore = create<AssetStore>()(
 
                     window.setTimeout(() => scheduleAssetSync(get), 0);
                     return { assets };
-                }),
+                });
+            },
             hydrateAccountAssets: async (token, syncEnabled = false) => {
                 if (!token) return;
                 activeAssetSyncToken = token;
                 accountAssetSyncEnabled = syncEnabled;
+                if (syncTimer || isSyncingAccountAssets) return;
+                const versionBeforeFetch = localAssetMutationVersion;
                 isHydratingAccountAssets = true;
                 try {
                     const remote = await fetchUserAssetData<AssetSnapshot>(token);
+                    if (syncTimer || isSyncingAccountAssets || localAssetMutationVersion !== versionBeforeFetch) {
+                        return;
+                    }
                     const remoteAssets = await Promise.all(
                         (Array.isArray(remote?.assets) ? remote.assets : []).map((asset) =>
                             asset.kind === "image" && asset.data.storageKey?.startsWith("image:") ? resolveStoredAsset(asset) : asset,
                         ),
                     );
+                    if (syncTimer || isSyncingAccountAssets || localAssetMutationVersion !== versionBeforeFetch) {
+                        return;
+                    }
                     if (syncEnabled) {
                         set({ assets: remoteAssets });
                     } else {
@@ -198,7 +213,12 @@ export const useAssetStore = create<AssetStore>()(
             },
             syncAccountAssets: async (token) => {
                 if (!token || !accountAssetSyncEnabled) return;
-                await syncUserAssetData(token, { assets: get().assets });
+                isSyncingAccountAssets = true;
+                try {
+                    await syncUserAssetData(token, { assets: get().assets });
+                } finally {
+                    isSyncingAccountAssets = false;
+                }
             },
             stopAccountAssetSync: () => {
                 activeAssetSyncToken = "";
@@ -268,8 +288,9 @@ function scheduleAssetSync(get: () => AssetStore) {
     if (isHydratingAccountAssets || !activeAssetSyncToken || !accountAssetSyncEnabled || typeof window === "undefined") return;
     if (syncTimer) window.clearTimeout(syncTimer);
     syncTimer = window.setTimeout(() => {
+        syncTimer = null;
         void get().syncAccountAssets(activeAssetSyncToken).catch(() => {});
-    }, 600);
+    }, 200);
 }
 
 export function mergeAssets(remoteAssets: Asset[], localAssets: Asset[]) {

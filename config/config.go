@@ -24,9 +24,17 @@ type Config struct {
 	LinuxDoUserInfoURL  string `env:"LINUX_DO_USERINFO_URL" envDefault:"https://connect.linux.do/api/user"`
 	AILogDir            string `env:"AI_LOG_DIR" envDefault:"data/logs/ai-calls"`
 	// 文件访问签名：默认关闭，开启后 /api/files/:id/content 必须带 exp+sig
-	URLSignKey           string `env:"URL_SIGN_KEY" envDefault:""`
-	SignedURLRequired    bool   `env:"SIGNED_URL_REQUIRED" envDefault:"false"`
-	SignedURLTTLSeconds  int    `env:"SIGNED_URL_TTL_SECONDS" envDefault:"3600"`
+	URLSignKey          string `env:"URL_SIGN_KEY" envDefault:""`
+	SignedURLRequired   bool   `env:"SIGNED_URL_REQUIRED" envDefault:"false"`
+	SignedURLTTLSeconds int    `env:"SIGNED_URL_TTL_SECONDS" envDefault:"3600"`
+	// BUG 一键报错回传配置（均可选，未配置时仍会落库并支持前端复制/下载/mailto）
+	BugReportWebhookURL string `env:"BUG_REPORT_WEBHOOK_URL" envDefault:""`
+	BugReportSMTPHost   string `env:"BUG_REPORT_SMTP_HOST" envDefault:""`
+	BugReportSMTPPort   int    `env:"BUG_REPORT_SMTP_PORT" envDefault:"465"`
+	BugReportSMTPUser   string `env:"BUG_REPORT_SMTP_USER" envDefault:""`
+	BugReportSMTPPass   string `env:"BUG_REPORT_SMTP_PASS" envDefault:""`
+	BugReportSMTPFrom   string `env:"BUG_REPORT_SMTP_FROM" envDefault:""`
+	BugReportToEmail    string `env:"BUG_REPORT_TO_EMAIL" envDefault:""`
 }
 
 var Cfg Config

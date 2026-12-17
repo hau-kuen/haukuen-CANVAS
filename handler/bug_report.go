@@ -1,0 +1,70 @@
+package handler
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/tigerowo/infinite-canvas/model"
+	"github.com/tigerowo/infinite-canvas/service"
+)
+
+type submitBugReportRequest struct {
+	Category        string `json:"category"`
+	Title           string `json:"title"`
+	Description     string `json:"description"`
+	Contact         string `json:"contact"`
+	Diagnosis       string `json:"diagnosis"`
+	DiagnosticsJSON string `json:"diagnosticsJson"`
+	PageURL         string `json:"pageUrl"`
+}
+
+func BugReportDiagnostics(w http.ResponseWriter, r *http.Request) {
+	var userPtr *model.AuthUser
+	if user, ok := service.UserFromContext(r.Context()); ok {
+		userPtr = &user
+	}
+	OK(w, service.GetBugReportDiagnostics(userPtr))
+}
+
+func SubmitBugReport(w http.ResponseWriter, r *http.Request) {
+	var request submitBugReportRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512*1024)).Decode(&request); err != nil {
+		Fail(w, "请求格式无效")
+		return
+	}
+	var userPtr *model.AuthUser
+	if user, ok := service.UserFromContext(r.Context()); ok {
+		userPtr = &user
+	}
+	report, err := service.SubmitBugReport(r.Context(), userPtr, service.SubmitBugReportInput{
+		Category:        request.Category,
+		Title:           request.Title,
+		Description:     request.Description,
+		Contact:         request.Contact,
+		Diagnosis:       request.Diagnosis,
+		DiagnosticsJSON: request.DiagnosticsJSON,
+		PageURL:         request.PageURL,
+	})
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, report)
+}
+
+func AdminBugReports(w http.ResponseWriter, r *http.Request) {
+	list, err := service.ListBugReports(parseQuery(r))
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, list)
+}
+
+func AdminDeleteBugReport(w http.ResponseWriter, _ *http.Request, id string) {
+	if err := service.DeleteBugReport(id); err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, map[string]bool{"deleted": true})
+}

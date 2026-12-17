@@ -5,7 +5,9 @@ import type { ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { useParams } from "next/navigation";
 import { Tooltip } from "antd";
-import { ChevronRight, Image as ImageIcon, ImageOff, Maximize2, Music2, Pause, Play, RefreshCw, Star, Video } from "lucide-react";
+import { ChevronRight, Image as ImageIcon, ImageOff, Maximize2, Music2, Pause, Pin, Play, RefreshCw, Sliders, Star, Video } from "lucide-react";
+import { QA_VERDICT_META } from "@/services/api/canvas-qa";
+import { buildColorGradeCssFilter, isColorGradeActive, needsPixelColorGrading, renderColorGradedImageDataUrl, summarizeColorGrade } from "../utils/canvas-color-grade";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { pickImageSource } from "@/lib/image-thumbnail";
@@ -57,6 +59,8 @@ type CanvasNodeProps = {
     onConvertDraft?: (node: CanvasNodeData) => Promise<void>;
     isConvertingDraft?: boolean;
     onViewImage?: (node: CanvasNodeData) => void;
+    onOpenQaReview?: (node: CanvasNodeData) => void;
+    onOpenColorGrade?: (node: CanvasNodeData) => void;
     onSelectReference?: (nodeId: string) => void;
     onContextMenu: (event: React.MouseEvent, nodeId: string) => void;
 };
@@ -124,6 +128,8 @@ export const CanvasNode = React.memo(function CanvasNode({
     onConvertDraft,
     isConvertingDraft,
     onViewImage,
+    onOpenQaReview,
+    onOpenColorGrade,
     onSelectReference,
     onContextMenu,
 }: CanvasNodeProps) {
@@ -346,15 +352,16 @@ export const CanvasNode = React.memo(function CanvasNode({
                 ) : (
                     <button
                         type="button"
-                        className="block max-w-full truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium opacity-75 transition hover:border-current hover:opacity-100"
+                        className="inline-flex max-w-full items-center gap-1 truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium opacity-75 transition hover:border-current hover:opacity-100"
                         style={{ color: theme.node.text }}
-                        title="双击修改节点名称"
+                        title={data.metadata?.pinned ? "已锁定位置（双击修改节点名称）" : "双击修改节点名称"}
                         onDoubleClick={(event) => {
                             event.stopPropagation();
                             setIsEditingTitle(true);
                         }}
                     >
-                        {data.title || "未命名节点"}
+                        {data.metadata?.pinned ? <Pin className="size-3 shrink-0 opacity-85" /> : null}
+                        <span className="truncate">{data.title || "未命名节点"}</span>
                     </button>
                 )}
             </div> : null}
@@ -440,6 +447,45 @@ export const CanvasNode = React.memo(function CanvasNode({
 
                 {showImageInfo && hasImageContent ? <ImageInfoBar node={data} /> : null}
 
+                {hasImageContent && data.metadata?.qaReview && !referenceSelectionState ? (() => {
+                    const meta = QA_VERDICT_META[data.metadata.qaReview.verdict];
+                    return (
+                        <Tooltip title={`${meta.label}：${data.metadata.qaReview.summary}`}>
+                            <button
+                                type="button"
+                                className="absolute right-2.5 top-2.5 z-[66] cursor-pointer rounded-full border px-2 py-0.5 text-[11px] font-medium shadow-sm backdrop-blur transition hover:scale-105"
+                                style={{ background: meta.bg, borderColor: meta.border, color: meta.color }}
+                                onMouseDown={(event) => event.stopPropagation()}
+                                onPointerDown={(event) => event.stopPropagation()}
+                                onClick={(event) => {
+                                    event.stopPropagation();
+                                    onOpenQaReview?.(data);
+                                }}
+                            >
+                                {meta.label}
+                            </button>
+                        </Tooltip>
+                    );
+                })() : null}
+
+                {hasImageContent && isColorGradeActive(data.metadata?.colorGrade) && !referenceSelectionState ? (
+                    <Tooltip title={`非破坏性调色：${summarizeColorGrade(data.metadata?.colorGrade)}（点击微调）`}>
+                        <button
+                            type="button"
+                            className="absolute bottom-2.5 left-2.5 z-[66] inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/25 bg-black/70 px-2 py-0.5 text-[11px] font-medium text-white shadow-sm backdrop-blur transition hover:scale-105"
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                onOpenColorGrade?.(data);
+                            }}
+                        >
+                            <Sliders className="size-3" />
+                            <span>{data.metadata?.colorGrade?.lutName ? "LUT" : "已调色"}</span>
+                        </button>
+                    </Tooltip>
+                ) : null}
+
                 {!isGroup && !hasImageContent && !hasVideoContent && !hasAudioContent ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12" style={{ background: `linear-gradient(to top, ${theme.canvas.background}66, transparent)` }} /> : null}
 
                 {referenceSelectionState && (referenceSelectionState !== "available" || hovered) ? (
@@ -448,10 +494,10 @@ export const CanvasNode = React.memo(function CanvasNode({
                     </div>
                 ) : null}
 
-                {!referenceSelectionState ? <ResizeHandle corner="top-left" onMouseDown={handleResizeMouseDown} /> : null}
-                {!referenceSelectionState ? <ResizeHandle corner="top-right" onMouseDown={handleResizeMouseDown} /> : null}
-                {!referenceSelectionState ? <ResizeHandle corner="bottom-left" onMouseDown={handleResizeMouseDown} /> : null}
-                {!referenceSelectionState ? <ResizeHandle corner="bottom-right" onMouseDown={handleResizeMouseDown} /> : null}
+                {!referenceSelectionState && !data.metadata?.pinned ? <ResizeHandle corner="top-left" onMouseDown={handleResizeMouseDown} /> : null}
+                {!referenceSelectionState && !data.metadata?.pinned ? <ResizeHandle corner="top-right" onMouseDown={handleResizeMouseDown} /> : null}
+                {!referenceSelectionState && !data.metadata?.pinned ? <ResizeHandle corner="bottom-left" onMouseDown={handleResizeMouseDown} /> : null}
+                {!referenceSelectionState && !data.metadata?.pinned ? <ResizeHandle corner="bottom-right" onMouseDown={handleResizeMouseDown} /> : null}
             </div>
 
             {!referenceSelectionState && !isGroup ? (
@@ -818,6 +864,10 @@ function ImageContent({
     const hasNaturalSize = Boolean(node.metadata?.naturalWidth && node.metadata?.naturalHeight);
     // 原图链接失效（第三方图床过期、文件被清理）时降级成占位，不要把浏览器默认破图标留给用户
     const [imageBroken, setImageBroken] = useState(false);
+    const [gradedPreviewUrl, setGradedPreviewUrl] = useState<string | null>(null);
+    const colorGrade = node.metadata?.colorGrade;
+    const pixelGrading = needsPixelColorGrading(colorGrade);
+    const cssGradeFilter = !pixelGrading ? buildColorGradeCssFilter(colorGrade) : undefined;
 
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision, getImagePreviewRevision);
 
@@ -836,6 +886,26 @@ function ImageContent({
         setImageBroken(false);
     }, [imageSource]);
 
+    useEffect(() => {
+        if (!pixelGrading || !colorGrade || !imageSource) {
+            setGradedPreviewUrl(null);
+            return;
+        }
+        let cancelled = false;
+        void renderColorGradedImageDataUrl(imageSource, colorGrade, { maxDimension: 900, mimeType: "image/jpeg", quality: 0.9 })
+            .then((rendered) => {
+                if (!cancelled) setGradedPreviewUrl(rendered.dataUrl);
+            })
+            .catch(() => {
+                if (!cancelled) setGradedPreviewUrl(null);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [imageSource, pixelGrading, colorGrade]);
+
+    const displayImageSource = gradedPreviewUrl || imageSource;
+
     return (
         <BatchFrame batchCount={isBatchRoot ? batchCount : 0} batchExpanded={batchExpanded} batchOpening={batchOpening} batchRecovering={batchRecovering} onToggleBatch={onToggleBatch}>
             <div className="h-full w-full overflow-hidden rounded-3xl">
@@ -850,13 +920,14 @@ function ImageContent({
                     </div>
                 ) : (
                     <img
-                        src={imageSource}
+                        src={displayImageSource}
                         alt={node.title}
                         draggable={false}
+                        style={cssGradeFilter ? { filter: cssGradeFilter } : undefined}
                         onError={() => setImageBroken(true)}
                         onLoad={(event) => {
                             const image = event.currentTarget;
-                            if (imageSource === content && image.currentSrc === image.src) onResize?.(node.id, image.naturalWidth, image.naturalHeight, undefined, node);
+                            if (displayImageSource === content && image.currentSrc === image.src) onResize?.(node.id, image.naturalWidth, image.naturalHeight, undefined, node);
                         }}
                         onDragStart={(event) => event.preventDefault()}
                         className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}

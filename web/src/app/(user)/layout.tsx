@@ -22,9 +22,10 @@ export default function UserLayout({ children }: { children: ReactNode }) {
         router.replace(`/login?redirect=${encodeURIComponent(pathname)}`);
     }, [isProtectedPage, isReady, pathname, router, user]);
 
+    const userId = user?.id || "";
     useEffect(() => {
         if (!isReady) return;
-        if (!user) {
+        if (!userId) {
             wasLoggedOutRef.current = true;
             return;
         }
@@ -47,7 +48,7 @@ export default function UserLayout({ children }: { children: ReactNode }) {
             const { useAssetStore } = await import("@/stores/use-asset-store");
             void useAssetStore.getState().hydrateAccountAssets(token, syncEnabled);
         }).catch(() => { });
-    }, [isReady, user]);
+    }, [isReady, userId]);
 
     return (
         <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">

@@ -89,7 +89,18 @@ export function CanvasNodeColorGradeDialog({
             setLoadingImage(true);
             try {
                 const rawSrc = node?.metadata?.content || "";
-                const dataUrl = await imageToDataUrl({ dataUrl: rawSrc, url: rawSrc });
+                const storageKey = node?.metadata?.storageKey;
+                let dataUrl = await imageToDataUrl({ dataUrl: rawSrc, url: rawSrc, storageKey });
+                if (!dataUrl && rawSrc.startsWith("blob:")) {
+                    const blob = await fetch(rawSrc).then((res) => res.blob());
+                    dataUrl = await new Promise<string>((resolve, reject) => {
+                        const reader = new FileReader();
+                        reader.onload = () => resolve(String(reader.result || ""));
+                        reader.onerror = () => reject(new Error("读取本地图片失败"));
+                        reader.readAsDataURL(blob);
+                    });
+                }
+                if (!dataUrl) throw new Error("无法读取当前图片数据");
                 if (cancelled) return;
                 fullDataUrlRef.current = dataUrl;
 
@@ -362,7 +373,7 @@ export function CanvasNodeColorGradeDialog({
                     <div className="flex items-center gap-2">
                         <Button onClick={onClose}>取消</Button>
                         {onBakeNewNode ? (
-                            <Button loading={baking} icon={<Layers className="size-3.5" />} onClick={() => void handleBake()}>
+                            <Button loading={baking} disabled={loadingImage} icon={<Layers className="size-3.5" />} onClick={() => void handleBake()}>
                                 烘焙为新图节点
                             </Button>
                         ) : null}

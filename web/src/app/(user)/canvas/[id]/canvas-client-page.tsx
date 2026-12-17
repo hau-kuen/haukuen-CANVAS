@@ -4208,9 +4208,9 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             ? options.referenceNodeIds
             : connectionsRef.current.filter((conn) => conn.toNodeId === node.id).map((conn) => conn.fromNodeId);
         const upstreamNodes = upstreamIds.map((id) => nodesRef.current.find((item) => item.id === id)).filter((item): item is CanvasNodeData => Boolean(item));
-        const referenceUrls = upstreamNodes
+        const referenceImages = upstreamNodes
             .filter((item) => isCanvasImageNodeType(item.type) && Boolean(item.metadata?.content))
-            .map((item) => item.metadata!.content as string);
+            .map((item) => ({ url: item.metadata!.content as string, storageKey: item.metadata?.storageKey }));
         const activeChat = chatSessions.find((session) => session.id === activeChatId);
         const brief = activeChat?.agentState?.brief || upstreamNodes.find((item) => item.type === CanvasNodeType.Text)?.metadata?.content || "";
 
@@ -4219,7 +4219,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             const qaReview = await inspectCanvasImageQa({
                 config: qaConfig,
                 imageUrl: node.metadata.content,
-                referenceUrls,
+                storageKey: node.metadata.storageKey,
+                referenceImages,
                 brief,
                 focus: options?.focus,
             });
@@ -4377,6 +4378,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             const result = await deconstructCanvasReferenceImage({
                 config: visionConfig,
                 imageUrl: node.metadata.content,
+                storageKey: node.metadata.storageKey,
                 focus: options?.focus,
                 fallbackTitle: options?.skillName || `${node.title || "参考图"}风格`,
             });
@@ -6184,7 +6186,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     onOpenMemoryBrand={() => setMemoryBrandOpen(true)}
                     onOpenBugReport={() => setBugReportOpen(true)}
                     onFillAgentPrompt={(promptText) => {
-                        setAgentPanel((current) => ({ ...current, collapsed: false }));
+                        setAssistantMounted(true);
+                        setAgentPanel((current) => ({ ...current, open: true }));
                         setAssistantExternalDraft({ id: Date.now(), prompt: promptText });
                     }}
                 />

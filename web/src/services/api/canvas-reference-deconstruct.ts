@@ -104,6 +104,7 @@ export function parseDeconstructedReference(rawText: string, fallbackTitle?: str
 export async function deconstructCanvasReferenceImage(input: {
     config: AiConfig;
     imageUrl: string;
+    storageKey?: string;
     focus?: string;
     fallbackTitle?: string;
     signal?: AbortSignal;
@@ -111,7 +112,17 @@ export async function deconstructCanvasReferenceImage(input: {
     const model = (input.config.textModel || input.config.model || "").trim();
     if (!model) throw new Error("请先在 Agent 设置或全局设置中配置支持视觉输入的模型");
 
-    const targetDataUrl = await imageToDataUrl({ dataUrl: input.imageUrl, url: input.imageUrl });
+    let targetDataUrl = await imageToDataUrl({ dataUrl: input.imageUrl, url: input.imageUrl, storageKey: input.storageKey });
+    if (!targetDataUrl && input.imageUrl.startsWith("blob:")) {
+        const blob = await fetch(input.imageUrl).then((res) => res.blob());
+        targetDataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ""));
+            reader.onerror = () => reject(new Error("读取本地图片失败"));
+            reader.readAsDataURL(blob);
+        });
+    }
+    if (!targetDataUrl) throw new Error("无法读取参考图数据");
     const promptParts = [
         "请深度拆解这张商业视觉参考图的构图、布光、色彩影调、材质质感、版式留白与可复用提示词骨架。",
         ...(input.focus ? [`用户特别关注：${input.focus}`] : []),

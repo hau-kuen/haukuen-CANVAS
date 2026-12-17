@@ -79,9 +79,26 @@ export function parseCanvasQaResult(rawText: string, model?: string): CanvasNode
     };
 }
 
+async function resolveImageDataUrl(url: string, storageKey?: string): Promise<string> {
+    const converted = await imageToDataUrl({ dataUrl: url, url, storageKey });
+    if (converted) return converted;
+    if (url.startsWith("blob:")) {
+        const blob = await fetch(url).then((res) => res.blob());
+        return await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ""));
+            reader.onerror = () => reject(new Error("读取本地图片失败"));
+            reader.readAsDataURL(blob);
+        });
+    }
+    return url;
+}
+
 export async function inspectCanvasImageQa(input: {
     config: AiConfig;
     imageUrl: string;
+    storageKey?: string;
+    referenceImages?: Array<{ url: string; storageKey?: string }>;
     referenceUrls?: string[];
     brief?: string;
     focus?: string;
@@ -90,12 +107,15 @@ export async function inspectCanvasImageQa(input: {
     const model = (input.config.textModel || input.config.model || "").trim();
     if (!model) throw new Error("请先在 Agent 设置或全局设置中配置支持视觉输入的质检模型");
 
-    const targetDataUrl = await imageToDataUrl({ dataUrl: input.imageUrl, url: input.imageUrl });
+    const targetDataUrl = await resolveImageDataUrl(input.imageUrl, input.storageKey);
+    const refEntries = input.referenceImages?.length
+        ? input.referenceImages
+        : (input.referenceUrls || []).map((url) => ({ url }));
     const refDataUrls = (
         await Promise.all(
-            (input.referenceUrls || []).slice(0, 3).map(async (url) => {
+            refEntries.slice(0, 3).map(async (ref) => {
                 try {
-                    return await imageToDataUrl({ dataUrl: url, url });
+                    return await resolveImageDataUrl(ref.url, ref.storageKey);
                 } catch {
                     return "";
                 }

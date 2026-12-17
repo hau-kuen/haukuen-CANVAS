@@ -3,7 +3,9 @@ import test from "node:test";
 
 import { CanvasNodeType } from "../types";
 import { buildCampaignTemplateNodes } from "../utils/canvas-campaign-template";
+import { applyColorGradeToRgba, DEFAULT_COLOR_GRADE, parseCubeLut, sampleCubeLut } from "../utils/canvas-color-grade";
 import { parseCanvasQaResult } from "@/services/api/canvas-qa";
+import { parseDeconstructedReference } from "@/services/api/canvas-reference-deconstruct";
 import { sanitizeDiagnosticText } from "@/lib/bug-diagnostics";
 import { buildCanvasAgentContext } from "./canvas-agent-context";
 import {
@@ -257,4 +259,118 @@ test("sanitizeDiagnosticText strips bearer tokens, sk keys, and query secrets", 
     assert.equal(clean.includes("sk-test1234567890"), false);
     assert.equal(clean.includes("secret999"), false);
     assert.equal(clean.includes("[REDACTED]"), true);
+});
+
+test("Stage 3 tools (apply_color_grade, deconstruct_reference, save_user_memory) normalize cleanly", () => {
+    const grade = normalizeCanvasAgentAction(
+        "apply_color_grade",
+        { node_id: "img-9", preset: "sport_crisp", exposure: "12", sync_to_node_ids: "img-10" },
+        "g1",
+    );
+    assert.deepEqual(grade.arguments, { nodeId: "img-9", preset: "sport_crisp", exposure: 12, syncToNodeIds: ["img-10"] });
+    assert.equal(canvasAgentActionLabel(grade), "正在应用非破坏性调色");
+
+    const deconstruct = normalizeCanvasAgentAction(
+        "deconstruct_reference",
+        { node_id: "ref-1", focus: "布光与面料", save_as_skill: "true", skill_name: "冷峻跑鞋棚拍" },
+        "d1",
+    );
+    assert.deepEqual(deconstruct.arguments, {
+        nodeId: "ref-1",
+        focus: "布光与面料",
+        saveAsSkill: true,
+        skillName: "冷峻跑鞋棚拍",
+    });
+    assert.equal(canvasAgentActionLabel(deconstruct), "正在反推参考图视觉风格");
+
+    const memory = normalizeCanvasAgentAction(
+        "save_user_memory",
+        { category: "avoid", title: "鞋面锁色", content: "禁止暖黄滤镜染偏鞋面本色" },
+        "m1",
+    );
+    assert.deepEqual(memory.arguments, {
+        category: "avoid",
+        title: "鞋面锁色",
+        content: "禁止暖黄滤镜染偏鞋面本色",
+    });
+    assert.equal(canvasAgentActionLabel(memory), "正在保存跨项目长期记忆");
+});
+
+test("parseCubeLut & applyColorGradeToRgba support 3D LUT interpolation and subject protection mask", () => {
+    const cubeText = [
+        'TITLE "Invert R"',
+        "LUT_3D_SIZE 2",
+        "0.0 0.0 0.0",
+        "1.0 0.0 0.0",
+        "0.0 1.0 0.0",
+        "1.0 1.0 0.0",
+        "0.0 0.0 1.0",
+        "1.0 0.0 1.0",
+        "0.0 1.0 1.0",
+        "1.0 1.0 1.0",
+    ].join("\n");
+    const lut = parseCubeLut(cubeText);
+    assert.equal(lut.title, "Invert R");
+    assert.equal(lut.size, 2);
+    const mid = sampleCubeLut(lut, 0.5, 0.25, 0.75);
+    assert.ok(Math.abs(mid[0] - 0.5) < 1e-4);
+    assert.ok(Math.abs(mid[1] - 0.25) < 1e-4);
+    assert.ok(Math.abs(mid[2] - 0.75) < 1e-4);
+
+    // 2 pixels: pixel 0 unprotected, pixel 1 fully protected by mask alpha=255
+    const rgba = new Uint8ClampedArray([100, 100, 100, 255, 100, 100, 100, 255]);
+    const mask = new Uint8ClampedArray([0, 0, 0, 0, 0, 255, 0, 255]);
+    applyColorGradeToRgba(
+        rgba,
+        { ...DEFAULT_COLOR_GRADE, enabled: true, exposure: 50, temperature: 40 },
+        { lut, protectMaskRgba: mask },
+    );
+    assert.ok(rgba[0] > 140, "unprotected pixel should brighten and warm");
+    assert.equal(rgba[4], 100);
+    assert.equal(rgba[5], 100);
+    assert.equal(rgba[6], 100);
+});
+
+test("parseDeconstructedReference outputs structured skill markdown", () => {
+    const parsed = parseDeconstructedReference(
+        '```json\n{"title":"科技跑鞋低机位棚拍","description":"适配16:9主视觉KV","composition":"45度低机位广角","lighting":"冷白轮廓光","palette":"深空灰+冰川蓝","material":"透气网眼与碳板纹理","layoutAndSpace":"顶部25%标题留白","promptTemplate":"[跑鞋SKU], 商业棚拍"}\n```',
+        "回退标题",
+        "gemini-2.5-pro",
+    );
+    assert.equal(parsed.title, "科技跑鞋低机位棚拍");
+    assert.equal(parsed.model, "gemini-2.5-pro");
+    assert.equal(parsed.skillMarkdown.includes("## 1. 构图与机位"), true);
+    assert.equal(parsed.skillMarkdown.includes("顶部25%标题留白"), true);
+});
+
+test("buildCanvasAgentContext injects userMemories, brandKit, and node hasColorGrade", () => {
+    const ctx = buildCanvasAgentContext({
+        projectId: "p-mem",
+        projectTitle: "跑鞋项目",
+        nodes: [
+            {
+                id: "n1",
+                type: CanvasNodeType.Image,
+                title: "跑鞋主图",
+                position: { x: 0, y: 0 },
+                width: 300,
+                height: 200,
+                metadata: {
+                    content: "https://example.com/shoe.png",
+                    colorGrade: { ...DEFAULT_COLOR_GRADE, enabled: true, contrast: 15 },
+                },
+            },
+        ],
+        connections: [],
+        selectedNodeIds: [],
+        config: { textModel: "deepseek-chat", imageModel: "nano-banana", videoModel: "", audioModel: "", model: "deepseek-chat" } as never,
+        autoGenerateMedia: true,
+        agentState: { phase: "review", approvedNodeIds: [], referenceNodeIds: [], pendingTaskIds: [], completedTaskIds: [] },
+        userMemories: [{ category: "avoid", title: "锁色", content: "鞋面禁止偏色" }],
+        brandKit: { name: "AeroStride", palette: ["#0B1120", "#38BDF8"], forbidden: "禁止Logo畸变" },
+    });
+
+    assert.equal(ctx.nodes[0].hasColorGrade, true);
+    assert.equal(ctx.userMemories?.length, 1);
+    assert.equal(ctx.brandKit?.name, "AeroStride");
 });

@@ -23,10 +23,15 @@ import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { BugReportModal } from "@/components/layout/bug-report-modal";
 import { inspectCanvasImageQa, QA_VERDICT_META } from "@/services/api/canvas-qa";
+import { deconstructCanvasReferenceImage, type DeconstructedReferenceResult } from "@/services/api/canvas-reference-deconstruct";
+import { parseBrandPalette } from "@/services/api/user-memory";
 import { isKIEKlingV3Config, kieKlingOmniVariant } from "@/components/video-settings-panel";
+import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useAssetStore } from "@/stores/use-asset-store";
+import { useMemoryBrandStore } from "@/stores/use-memory-brand-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { COLOR_GRADE_PRESETS, DEFAULT_COLOR_GRADE, isColorGradeActive, normalizeColorGrade } from "../utils/canvas-color-grade";
 import { buildRegionMarkedDataUrl, compositeCropBackDataUrl, cropDataUrl, splitDataUrl, upscaleDataUrl } from "../utils/canvas-image-data";
 import { renderCanvasViewportSnapshot } from "../utils/canvas-viewport-snapshot";
 import { buildCampaignTemplateNodes } from "../utils/canvas-campaign-template";
@@ -61,10 +66,13 @@ import { CanvasDirectorNodePanel } from "../components/canvas-director-node-pane
 import { CanvasAssistantPanel } from "../components/canvas-assistant-panel";
 import { CanvasContextMenu, CanvasNodeContextMenu } from "../components/canvas-context-menu";
 import { CanvasNodeAngleDialog, type CanvasImageAngleParams } from "../components/canvas-node-angle-dialog";
+import { CanvasNodeColorGradeDialog } from "../components/canvas-node-color-grade-dialog";
 import { CanvasNodeCropDialog, type CanvasImageCropRect } from "../components/canvas-node-crop-dialog";
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "../components/canvas-node-mask-edit-dialog";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "../components/canvas-node-split-dialog";
 import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "../components/canvas-node-upscale-dialog";
+import { CanvasMemoryBrandModal } from "../components/canvas-memory-brand-modal";
+import { CanvasWorkflowGuideModal } from "../components/canvas-workflow-guide-modal";
 import { buildNodeChatMessages, buildNodeGenerationContext, buildNodeGenerationInputs, hydrateNodeGenerationContext, type NodeGenerationContext, type NodeGenerationInput } from "../components/canvas-node-generation";
 import { CanvasNodeHoverToolbar, CanvasNodeInfoModal } from "../components/canvas-node-hover-toolbar";
 import { InfiniteCanvas } from "../components/infinite-canvas";
@@ -93,6 +101,7 @@ import {
     type CanvasDirectorPanorama,
     type CanvasDirectorVideo,
     type CanvasImageGenerationType,
+    type CanvasNodeColorGrade,
     type CanvasNodeData,
     type CanvasNodeMetadata,
     type CanvasPendingAgentRequest,
@@ -446,7 +455,17 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const [alignmentGuides, setAlignmentGuides] = useState<CanvasAlignmentGuides>({});
     const [referencePickerNodeId, setReferencePickerNodeId] = useState<string | null>(null);
     const [qaModalNodeId, setQaModalNodeId] = useState<string | null>(null);
+    const [colorGradeNodeId, setColorGradeNodeId] = useState<string | null>(null);
+    const [memoryBrandOpen, setMemoryBrandOpen] = useState(false);
+    const [workflowGuideOpen, setWorkflowGuideOpen] = useState(false);
+    const [deconstructModal, setDeconstructModal] = useState<{ nodeId: string; result: DeconstructedReferenceResult } | null>(null);
+    const [savingDeconstructedSkill, setSavingDeconstructedSkill] = useState(false);
+    const [assistantExternalDraft, setAssistantExternalDraft] = useState<{ id: number; prompt: string } | null>(null);
     const [bugReportOpen, setBugReportOpen] = useState(false);
+
+    useEffect(() => {
+        void useMemoryBrandStore.getState().loadAll();
+    }, []);
     const [canvasNow, setCanvasNow] = useState(Date.now());
     const resolvedAgentConfig = useMemo<CanvasAgentConfig>(
         () => {
@@ -4225,9 +4244,240 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         }
     }, [activeChatId, agentEffectiveConfig, chatSessions, isAiConfigReady, message, resolvedAgentConfig.textApiMode, resolvedAgentConfig.visionChannelId, resolvedAgentConfig.visionModel]);
 
+    const saveNodeColorGrade = useCallback((nodeId: string, grade: CanvasNodeColorGrade | undefined) => {
+        const nextNodes = nodesRef.current.map((item) => {
+            if (item.id !== nodeId) return item;
+            const nextMeta = { ...item.metadata };
+            if (grade && isColorGradeActive(grade)) nextMeta.colorGrade = grade;
+            else delete nextMeta.colorGrade;
+            return { ...item, metadata: nextMeta };
+        });
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+    }, []);
+
+    const getColorGradeSyncTargetIds = useCallback((sourceNodeId: string) => {
+        const source = nodesRef.current.find((item) => item.id === sourceNodeId);
+        if (!source) return [];
+        const groupId = source.metadata?.groupId;
+        if (groupId) {
+            const groupPeers = nodesRef.current
+                .filter((item) => item.id !== sourceNodeId && item.metadata?.groupId === groupId && isCanvasImageNodeType(item.type) && Boolean(item.metadata?.content))
+                .map((item) => item.id);
+            if (groupPeers.length > 0) return groupPeers;
+        }
+        return Array.from(selectedNodeIdsRef.current).filter((id) => {
+            if (id === sourceNodeId) return false;
+            const target = nodesRef.current.find((item) => item.id === id);
+            return Boolean(target && isCanvasImageNodeType(target.type) && target.metadata?.content);
+        });
+    }, []);
+
+    const syncColorGradeLook = useCallback((sourceNodeId: string, grade: CanvasNodeColorGrade, explicitTargetIds?: string[], silent?: boolean) => {
+        const targetIds = explicitTargetIds?.length ? explicitTargetIds : getColorGradeSyncTargetIds(sourceNodeId);
+        const targetSet = new Set(targetIds.filter((id) => id !== sourceNodeId));
+        if (targetSet.size === 0) return [];
+        const active = isColorGradeActive(grade);
+        const syncedIds: string[] = [];
+        const nextNodes = nodesRef.current.map((item) => {
+            if (!targetSet.has(item.id) || !isCanvasImageNodeType(item.type) || !item.metadata?.content) return item;
+            syncedIds.push(item.id);
+            const nextMeta = { ...item.metadata };
+            if (active) {
+                nextMeta.colorGrade = {
+                    ...grade,
+                    protectMaskDataUrl: item.metadata?.colorGrade?.protectMaskDataUrl,
+                    referenceLookNodeId: sourceNodeId,
+                };
+            } else {
+                delete nextMeta.colorGrade;
+            }
+            return { ...item, metadata: nextMeta };
+        });
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+        if (!silent && syncedIds.length > 0) {
+            message.success(`已将 Reference Look 同步到 ${syncedIds.length} 张关联图（各自保护蒙版已保留）`);
+        }
+        return syncedIds;
+    }, [getColorGradeSyncTargetIds, message]);
+
+    const bakeColorGradedNode = useCallback(async (sourceNodeId: string, gradedDataUrl: string, width: number, height: number, grade: CanvasNodeColorGrade) => {
+        const source = nodesRef.current.find((item) => item.id === sourceNodeId);
+        if (!source) return;
+        const hideLoading = message.loading("正在烘焙调色成图...", 0);
+        try {
+            const image = await uploadImage(gradedDataUrl);
+            const fitted = fitNodeSize(image.width || width, image.height || height);
+            const childId = nanoid();
+            const child: CanvasNodeData = {
+                id: childId,
+                type: CanvasNodeType.Image,
+                title: `${source.title || "图片"} · 调色成片`,
+                position: { x: source.position.x + source.width + 96, y: source.position.y },
+                width: fitted.width,
+                height: fitted.height,
+                metadata: {
+                    ...imageMetadata(image),
+                    prompt: source.metadata?.prompt,
+                    inputSnapshot: {
+                        capturedAt: Date.now(),
+                        prompt: grade.lutName ? `Color Grade + LUT(${grade.lutName})` : "Color Grade",
+                        referenceNodeIds: [source.id],
+                    },
+                },
+            };
+            const conn: CanvasConnection = { id: nanoid(), fromNodeId: source.id, toNodeId: childId };
+            setNodes((prev) => {
+                const next = [...prev, child];
+                nodesRef.current = next;
+                return next;
+            });
+            setConnections((prev) => {
+                const next = [...prev, conn];
+                connectionsRef.current = next;
+                return next;
+            });
+            setSelectedNodeIds(new Set([childId]));
+            message.success("已烘焙为独立新图节点，原图保留无损");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "烘焙调色节点失败");
+        } finally {
+            hideLoading();
+        }
+    }, [message]);
+
+    const deconstructReferenceNode = useCallback(async (
+        node: CanvasNodeData,
+        options?: { focus?: string; saveAsSkill?: boolean; skillName?: string; silent?: boolean },
+    ) => {
+        if (!isCanvasImageNodeType(node.type) || !node.metadata?.content) {
+            if (!options?.silent) message.warning("请选择已有图片内容的参考图节点");
+            return { ok: false, code: "image_reference_required", message: "反推 Skill 需要已有图片内容的节点" } satisfies CanvasAgentToolResult;
+        }
+        const visionModel = (resolvedAgentConfig.visionModel || agentEffectiveConfig.textModel || agentEffectiveConfig.model || "").trim();
+        const visionChannelId = resolvedAgentConfig.visionModel
+            ? (resolvedAgentConfig.visionChannelId || agentEffectiveConfig.textChannelId || agentEffectiveConfig.activeChannelId)
+            : (agentEffectiveConfig.textChannelId || agentEffectiveConfig.activeChannelId);
+        const visionConfig = {
+            ...agentEffectiveConfig,
+            model: visionModel,
+            textModel: visionModel,
+            textChannelId: visionChannelId,
+            activeChannelId: visionChannelId,
+            apiMode: resolvedAgentConfig.textApiMode,
+        };
+        if (!visionModel || !isAiConfigReady(visionConfig, visionModel)) {
+            if (!options?.silent) message.error("视觉模型未配置完成，请在 Agent 设置中配置支持看图的模型");
+            return { ok: false, code: "model_not_configured", message: "视觉模型未配置完成，请在 Agent 设置中指定支持视觉输入的模型" } satisfies CanvasAgentToolResult;
+        }
+
+        const hideLoading = options?.silent ? undefined : message.loading("正在使用视觉模型反推商业风格规范...", 0);
+        try {
+            const result = await deconstructCanvasReferenceImage({
+                config: visionConfig,
+                imageUrl: node.metadata.content,
+                focus: options?.focus,
+                fallbackTitle: options?.skillName || `${node.title || "参考图"}风格`,
+            });
+            const cardId = nanoid();
+            const cardNode: CanvasNodeData = {
+                id: cardId,
+                type: CanvasNodeType.Text,
+                title: `风格反推 · ${result.title}`,
+                position: { x: node.position.x + node.width + 88, y: node.position.y },
+                width: 360,
+                height: 300,
+                metadata: {
+                    content: result.skillMarkdown,
+                    fontSize: 13,
+                },
+            };
+            const conn: CanvasConnection = { id: nanoid(), fromNodeId: node.id, toNodeId: cardId };
+            setNodes((prev) => {
+                const next = [...prev, cardNode];
+                nodesRef.current = next;
+                return next;
+            });
+            setConnections((prev) => {
+                const next = [...prev, conn];
+                connectionsRef.current = next;
+                return next;
+            });
+
+            let savedSkillId: string | undefined;
+            if (options?.saveAsSkill) {
+                const saved = await useAgentSkillStore.getState().createSkill({
+                    name: options.skillName?.trim() || result.title,
+                    description: result.description,
+                    content: result.skillMarkdown,
+                });
+                savedSkillId = saved.id;
+            }
+            if (!options?.silent) {
+                setDeconstructModal({ nodeId: node.id, result });
+                message.success("参考图反推完成，已生成风格规范卡");
+            }
+            return {
+                ok: true,
+                nodeId: node.id,
+                cardNodeId: cardId,
+                title: result.title,
+                description: result.description,
+                savedSkillId,
+            } satisfies CanvasAgentToolResult;
+        } catch (error) {
+            const errMsg = error instanceof Error ? error.message : "参考图反推失败";
+            if (!options?.silent) message.error(errMsg);
+            return { ok: false, code: "deconstruct_failed", message: errMsg } satisfies CanvasAgentToolResult;
+        } finally {
+            hideLoading?.();
+        }
+    }, [agentEffectiveConfig, isAiConfigReady, message, resolvedAgentConfig.textApiMode, resolvedAgentConfig.visionChannelId, resolvedAgentConfig.visionModel]);
+
+    const insertBrandCardToCanvas = useCallback((title: string, content: string) => {
+        const center = getCanvasCenter();
+        const nodeId = nanoid();
+        const node: CanvasNodeData = {
+            id: nodeId,
+            type: CanvasNodeType.Text,
+            title,
+            position: { x: Math.round(center.x - 180), y: Math.round(center.y - 160) },
+            width: 360,
+            height: 260,
+            metadata: {
+                content,
+                fontSize: 13,
+                pinned: true,
+            },
+        };
+        const nextNodes = [...nodesRef.current, node];
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+        setSelectedNodeIds(new Set([nodeId]));
+        message.success("品牌资产包卡片已投放至画布并自动锁定");
+    }, [getCanvasCenter, message]);
+
     const getCanvasAgentContext = useCallback(
-        (agentState: CanvasAgentState) =>
-            buildCanvasAgentContext({
+        (agentState: CanvasAgentState) => {
+            const { memories, brandKits } = useMemoryBrandStore.getState();
+            const activeMemories = memories
+                .filter((item) => item.enabled)
+                .slice(0, 20)
+                .map((item) => ({ category: item.category, title: item.title, content: item.content }));
+            const defaultBrand = brandKits.find((item) => item.isDefault) || brandKits[0];
+            const brandKit = defaultBrand
+                ? {
+                    name: defaultBrand.name,
+                    ...(defaultBrand.summary ? { summary: defaultBrand.summary } : {}),
+                    ...(parseBrandPalette(defaultBrand.paletteJson).length ? { palette: parseBrandPalette(defaultBrand.paletteJson) } : {}),
+                    ...(defaultBrand.tone ? { tone: defaultBrand.tone } : {}),
+                    ...(defaultBrand.logoNotes ? { logoNotes: defaultBrand.logoNotes } : {}),
+                    ...(defaultBrand.forbidden ? { forbidden: defaultBrand.forbidden } : {}),
+                }
+                : undefined;
+
+            return buildCanvasAgentContext({
                 projectId,
                 projectTitle: currentProject?.title || "未命名画布",
                 nodes: nodesRef.current,
@@ -4238,7 +4488,10 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 config: agentEffectiveConfig,
                 autoGenerateMedia: resolvedAgentConfig.autoGenerateMedia,
                 agentState,
-            }),
+                userMemories: activeMemories,
+                brandKit,
+            });
+        },
         [agentEffectiveConfig, currentProject?.title, projectId, resolvedAgentConfig.autoGenerateMedia],
     );
 
@@ -4612,6 +4865,70 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     });
                 }
 
+                if (action.name === "apply_color_grade") {
+                    const nodeId = stringValue("nodeId");
+                    const node = getNode(nodeId);
+                    if (!node) return missingNodeResult(nodeId);
+                    if (!isCanvasImageNodeType(node.type) || !node.metadata?.content) {
+                        return { ok: false, code: "image_reference_required", message: "非破坏性调色需要已有图片内容的图片节点" };
+                    }
+                    if (args.reset === true) {
+                        saveNodeColorGrade(node.id, undefined);
+                        const syncedNodeIds = syncColorGradeLook(node.id, DEFAULT_COLOR_GRADE, stringValues("syncToNodeIds"), true);
+                        return { ok: true, nodeId: node.id, reset: true, syncedNodeIds };
+                    }
+                    const presetId = stringValue("preset");
+                    const presetPatch = presetId ? COLOR_GRADE_PRESETS.find((item) => item.id === presetId)?.patch : undefined;
+                    const baseGrade = normalizeColorGrade({
+                        ...(node.metadata.colorGrade ?? DEFAULT_COLOR_GRADE),
+                        ...(presetPatch ?? {}),
+                        enabled: true,
+                    });
+                    const pickNum = (key: keyof CanvasNodeColorGrade, fallback: number) =>
+                        typeof args[key] === "number" && Number.isFinite(args[key] as number) ? (args[key] as number) : fallback;
+                    const nextGrade = normalizeColorGrade({
+                        ...baseGrade,
+                        enabled: true,
+                        exposure: pickNum("exposure", baseGrade.exposure),
+                        contrast: pickNum("contrast", baseGrade.contrast),
+                        saturation: pickNum("saturation", baseGrade.saturation),
+                        temperature: pickNum("temperature", baseGrade.temperature),
+                        tint: pickNum("tint", baseGrade.tint),
+                        highlights: pickNum("highlights", baseGrade.highlights),
+                        shadows: pickNum("shadows", baseGrade.shadows),
+                        grain: pickNum("grain", baseGrade.grain),
+                    });
+                    saveNodeColorGrade(node.id, isColorGradeActive(nextGrade) ? nextGrade : undefined);
+                    const syncIds = stringValues("syncToNodeIds");
+                    const syncedNodeIds = syncIds.length ? syncColorGradeLook(node.id, nextGrade, syncIds, true) : [];
+                    return { ok: true, nodeId: node.id, colorGrade: nextGrade, syncedNodeIds };
+                }
+
+                if (action.name === "deconstruct_reference") {
+                    const nodeId = stringValue("nodeId");
+                    const node = getNode(nodeId);
+                    if (!node) return missingNodeResult(nodeId);
+                    return await deconstructReferenceNode(node, {
+                        focus: stringValue("focus") || undefined,
+                        saveAsSkill: args.saveAsSkill === true,
+                        skillName: stringValue("skillName") || undefined,
+                        silent: true,
+                    });
+                }
+
+                if (action.name === "save_user_memory") {
+                    const content = stringValue("content");
+                    if (!content) return { ok: false, code: "validation", message: "记忆内容不能为空" };
+                    const category = (stringValue("category") || "preference") as "preference" | "style" | "avoid" | "workflow";
+                    const saved = await useMemoryBrandStore.getState().saveMemory({
+                        category,
+                        title: stringValue("title") || undefined,
+                        content,
+                        enabled: true,
+                    });
+                    return { ok: true, memoryId: saved.id, title: saved.title, category: saved.category };
+                }
+
                 if (action.name === "split_image") {
                     const nodeId = stringValue("nodeId");
                     const node = getNode(nodeId);
@@ -4878,7 +5195,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 return { ok: false, code: "tool_error", message: error instanceof Error ? error.message : "画布工具执行失败" };
             }
         },
-        [agentEffectiveConfig, applyCampaignTemplate, compositeCropBackNode, createGroupFromSelection, cropImageNode, currentProject?.title, deleteConnection, deleteNodes, generateAngleNode, getCanvasCenter, handleGenerateNode, isAiConfigReady, maskEditImageNode, projectId, qaInspectImageNode, renameProject, resolvedAgentConfig.autoGenerateMedia, splitImageNode, toggleNodePinned, updateProject, upscaleImageNode],
+        [agentEffectiveConfig, applyCampaignTemplate, compositeCropBackNode, createGroupFromSelection, cropImageNode, currentProject?.title, deconstructReferenceNode, deleteConnection, deleteNodes, generateAngleNode, getCanvasCenter, handleGenerateNode, isAiConfigReady, maskEditImageNode, projectId, qaInspectImageNode, renameProject, resolvedAgentConfig.autoGenerateMedia, saveNodeColorGrade, splitImageNode, syncColorGradeLook, toggleNodePinned, updateProject, upscaleImageNode],
     );
 
     const handleRetryNode = useCallback(
@@ -5393,6 +5710,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                             isConvertingDraft={Boolean(node.metadata?.videoDraft && node.metadata.videoDraftTaskId && nodes.some((item) => item.type === CanvasNodeType.Video && !item.metadata?.videoDraft && item.metadata?.videoDraftTaskId === node.metadata?.videoDraftTaskId && (item.metadata?.status === NODE_STATUS_LOADING || item.metadata?.status === "stopping")))}
                             onViewImage={(node) => setPreviewNodeId(node.id)}
                             onOpenQaReview={(node) => setQaModalNodeId(node.id)}
+                            onOpenColorGrade={(node) => setColorGradeNodeId(node.id)}
                             onSelectReference={selectNodeReference}
                             onContextMenu={(event, id) => {
                                 event.preventDefault();
@@ -5480,6 +5798,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     onCrop={(node) => setCropNodeId(node.id)}
                     onCompositeBack={(node) => void compositeCropBackNode(node)}
                     onQaInspect={(node) => void qaInspectImageNode(node)}
+                    onColorGrade={(node) => setColorGradeNodeId(node.id)}
+                    onDeconstructReference={(node) => void deconstructReferenceNode(node)}
                     onTogglePin={(node) => {
                         const result = toggleNodePinned(node.id);
                         if (result) message.success(result.pinned ? "已锁定节点位置" : "已解除节点锁定");
@@ -5526,6 +5846,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         setAssetPickerOpen(true);
                     }}
                     onApplyCampaignTemplate={() => void applyCampaignTemplate()}
+                    onOpenGuide={() => setWorkflowGuideOpen(true)}
                     onReportBug={() => setBugReportOpen(true)}
                 />
 
@@ -5803,6 +6124,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                                                 去裁剪局部修复
                                             </Button>
                                         ) : null}
+                                        {qa.verdict === "fix_color" ? (
+                                            <Button onClick={() => { setQaModalNodeId(null); setColorGradeNodeId(qaNode.id); }}>
+                                                去非破坏性调色
+                                            </Button>
+                                        ) : null}
                                         <Button onClick={() => void qaInspectImageNode(qaNode)}>重新快检</Button>
                                     </div>
                                     <Button type="primary" onClick={() => setQaModalNodeId(null)}>关闭</Button>
@@ -5835,6 +6161,81 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     );
                 })()}
 
+                <CanvasNodeColorGradeDialog
+                    open={Boolean(colorGradeNodeId)}
+                    node={colorGradeNodeId ? nodeById.get(colorGradeNodeId) || null : null}
+                    syncTargetCount={colorGradeNodeId ? getColorGradeSyncTargetIds(colorGradeNodeId).length : 0}
+                    onClose={() => setColorGradeNodeId(null)}
+                    onSave={saveNodeColorGrade}
+                    onSyncLook={(sourceId, nextGrade) => syncColorGradeLook(sourceId, nextGrade)}
+                    onBakeNewNode={bakeColorGradedNode}
+                />
+
+                <CanvasMemoryBrandModal
+                    open={memoryBrandOpen}
+                    onClose={() => setMemoryBrandOpen(false)}
+                    onInsertBrandCardToCanvas={insertBrandCardToCanvas}
+                />
+
+                <CanvasWorkflowGuideModal
+                    open={workflowGuideOpen}
+                    onClose={() => setWorkflowGuideOpen(false)}
+                    onApplyCampaignTemplate={() => void applyCampaignTemplate()}
+                    onOpenMemoryBrand={() => setMemoryBrandOpen(true)}
+                    onOpenBugReport={() => setBugReportOpen(true)}
+                    onFillAgentPrompt={(promptText) => {
+                        setAgentPanel((current) => ({ ...current, collapsed: false }));
+                        setAssistantExternalDraft({ id: Date.now(), prompt: promptText });
+                    }}
+                />
+
+                <Modal
+                    open={Boolean(deconstructModal)}
+                    title={deconstructModal ? `参考图反推规范 · ${deconstructModal.result.title}` : "参考图反推规范"}
+                    onCancel={() => setDeconstructModal(null)}
+                    width={640}
+                    footer={
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs opacity-60">风格规范卡已自动生成在参考图右侧画布上</span>
+                            <div className="flex items-center gap-2">
+                                <Button onClick={() => setDeconstructModal(null)}>关闭</Button>
+                                <Button
+                                    type="primary"
+                                    loading={savingDeconstructedSkill}
+                                    onClick={async () => {
+                                        if (!deconstructModal) return;
+                                        setSavingDeconstructedSkill(true);
+                                        try {
+                                            await useAgentSkillStore.getState().createSkill({
+                                                name: deconstructModal.result.title,
+                                                description: deconstructModal.result.description,
+                                                content: deconstructModal.result.skillMarkdown,
+                                            });
+                                            message.success(`已保存为我的 Skill「${deconstructModal.result.title}」，下次对话可直接挂载复用`);
+                                            setDeconstructModal(null);
+                                        } catch (error) {
+                                            message.error(error instanceof Error ? error.message : "保存 Skill 失败");
+                                        } finally {
+                                            setSavingDeconstructedSkill(false);
+                                        }
+                                    }}
+                                >
+                                    保存为我的 Skill
+                                </Button>
+                            </div>
+                        </div>
+                    }
+                >
+                    {deconstructModal ? (
+                        <div className="max-h-[420px] space-y-2.5 overflow-y-auto pt-1 text-xs leading-relaxed">
+                            <div className="rounded-lg bg-black/5 p-2.5 dark:bg-white/5">{deconstructModal.result.description}</div>
+                            <pre className="m-0 whitespace-pre-wrap rounded-lg border border-black/10 p-3 font-sans text-xs dark:border-white/10">
+                                {deconstructModal.result.skillMarkdown}
+                            </pre>
+                        </div>
+                    ) : null}
+                </Modal>
+
                 <BugReportModal
                     open={bugReportOpen}
                     onClose={() => setBugReportOpen(false)}
@@ -5865,7 +6266,10 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         setAssetPickerTab("my-assets");
                         setAssetPickerOpen(true);
                     }}
+                    onOpenMemoryBrand={() => setMemoryBrandOpen(true)}
+                    onOpenGuide={() => setWorkflowGuideOpen(true)}
                     onOpenBugReport={() => setBugReportOpen(true)}
+                    externalDraft={assistantExternalDraft}
                     getAgentContext={getCanvasAgentContext}
                     getViewportSnapshot={getCanvasViewportSnapshot}
                     onExecuteAction={executeCanvasAgentAction}

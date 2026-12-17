@@ -101,6 +101,16 @@ func New() *gin.Engine {
 	v1.DELETE("/agent-skills/:id", func(c *gin.Context) {
 		handler.DeleteUserAgentSkill(c.Writer, c.Request, c.Param("id"))
 	})
+	v1.GET("/user-memories", gin.WrapF(handler.UserMemories))
+	v1.POST("/user-memories", gin.WrapF(handler.SaveUserMemory))
+	v1.DELETE("/user-memories/:id", func(c *gin.Context) {
+		handler.DeleteUserMemory(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.GET("/brand-kits", gin.WrapF(handler.UserBrandKits))
+	v1.POST("/brand-kits", gin.WrapF(handler.SaveUserBrandKit))
+	v1.DELETE("/brand-kits/:id", func(c *gin.Context) {
+		handler.DeleteUserBrandKit(c.Writer, c.Request, c.Param("id"))
+	})
 	v1.POST("/storage/measure", gin.WrapF(handler.MeasureUserStorageProvider))
 	v1.POST("/files", gin.WrapF(handler.UploadFile))
 	v1.POST("/files/direct", gin.WrapF(handler.RegisterDirectFile))

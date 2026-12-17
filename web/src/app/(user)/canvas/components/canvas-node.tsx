@@ -5,8 +5,9 @@ import type { ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { useParams } from "next/navigation";
 import { Tooltip } from "antd";
-import { ChevronRight, Image as ImageIcon, ImageOff, Maximize2, Music2, Pause, Pin, Play, RefreshCw, Star, Video } from "lucide-react";
+import { ChevronRight, Image as ImageIcon, ImageOff, Maximize2, Music2, Pause, Pin, Play, RefreshCw, Sliders, Star, Video } from "lucide-react";
 import { QA_VERDICT_META } from "@/services/api/canvas-qa";
+import { buildColorGradeCssFilter, isColorGradeActive, needsPixelColorGrading, renderColorGradedImageDataUrl, summarizeColorGrade } from "../utils/canvas-color-grade";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { pickImageSource } from "@/lib/image-thumbnail";
@@ -59,6 +60,7 @@ type CanvasNodeProps = {
     isConvertingDraft?: boolean;
     onViewImage?: (node: CanvasNodeData) => void;
     onOpenQaReview?: (node: CanvasNodeData) => void;
+    onOpenColorGrade?: (node: CanvasNodeData) => void;
     onSelectReference?: (nodeId: string) => void;
     onContextMenu: (event: React.MouseEvent, nodeId: string) => void;
 };
@@ -127,6 +129,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     isConvertingDraft,
     onViewImage,
     onOpenQaReview,
+    onOpenColorGrade,
     onSelectReference,
     onContextMenu,
 }: CanvasNodeProps) {
@@ -464,6 +467,24 @@ export const CanvasNode = React.memo(function CanvasNode({
                         </Tooltip>
                     );
                 })() : null}
+
+                {hasImageContent && isColorGradeActive(data.metadata?.colorGrade) && !referenceSelectionState ? (
+                    <Tooltip title={`非破坏性调色：${summarizeColorGrade(data.metadata?.colorGrade)}（点击微调）`}>
+                        <button
+                            type="button"
+                            className="absolute bottom-2.5 left-2.5 z-[66] inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/25 bg-black/70 px-2 py-0.5 text-[11px] font-medium text-white shadow-sm backdrop-blur transition hover:scale-105"
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                onOpenColorGrade?.(data);
+                            }}
+                        >
+                            <Sliders className="size-3" />
+                            <span>{data.metadata?.colorGrade?.lutName ? "LUT" : "已调色"}</span>
+                        </button>
+                    </Tooltip>
+                ) : null}
 
                 {!isGroup && !hasImageContent && !hasVideoContent && !hasAudioContent ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12" style={{ background: `linear-gradient(to top, ${theme.canvas.background}66, transparent)` }} /> : null}
 
@@ -843,6 +864,10 @@ function ImageContent({
     const hasNaturalSize = Boolean(node.metadata?.naturalWidth && node.metadata?.naturalHeight);
     // 原图链接失效（第三方图床过期、文件被清理）时降级成占位，不要把浏览器默认破图标留给用户
     const [imageBroken, setImageBroken] = useState(false);
+    const [gradedPreviewUrl, setGradedPreviewUrl] = useState<string | null>(null);
+    const colorGrade = node.metadata?.colorGrade;
+    const pixelGrading = needsPixelColorGrading(colorGrade);
+    const cssGradeFilter = !pixelGrading ? buildColorGradeCssFilter(colorGrade) : undefined;
 
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision, getImagePreviewRevision);
 
@@ -861,6 +886,26 @@ function ImageContent({
         setImageBroken(false);
     }, [imageSource]);
 
+    useEffect(() => {
+        if (!pixelGrading || !colorGrade || !imageSource) {
+            setGradedPreviewUrl(null);
+            return;
+        }
+        let cancelled = false;
+        void renderColorGradedImageDataUrl(imageSource, colorGrade, { maxDimension: 900, mimeType: "image/jpeg", quality: 0.9 })
+            .then((rendered) => {
+                if (!cancelled) setGradedPreviewUrl(rendered.dataUrl);
+            })
+            .catch(() => {
+                if (!cancelled) setGradedPreviewUrl(null);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [imageSource, pixelGrading, colorGrade]);
+
+    const displayImageSource = gradedPreviewUrl || imageSource;
+
     return (
         <BatchFrame batchCount={isBatchRoot ? batchCount : 0} batchExpanded={batchExpanded} batchOpening={batchOpening} batchRecovering={batchRecovering} onToggleBatch={onToggleBatch}>
             <div className="h-full w-full overflow-hidden rounded-3xl">
@@ -875,13 +920,14 @@ function ImageContent({
                     </div>
                 ) : (
                     <img
-                        src={imageSource}
+                        src={displayImageSource}
                         alt={node.title}
                         draggable={false}
+                        style={cssGradeFilter ? { filter: cssGradeFilter } : undefined}
                         onError={() => setImageBroken(true)}
                         onLoad={(event) => {
                             const image = event.currentTarget;
-                            if (imageSource === content && image.currentSrc === image.src) onResize?.(node.id, image.naturalWidth, image.naturalHeight, undefined, node);
+                            if (displayImageSource === content && image.currentSrc === image.src) onResize?.(node.id, image.naturalWidth, image.naturalHeight, undefined, node);
                         }}
                         onDragStart={(event) => event.preventDefault()}
                         className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}

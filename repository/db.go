@@ -97,6 +97,8 @@ func DB() (*gorm.DB, error) {
 			&model.ComfyBridge{},
 			&model.ComfyBridgeRequest{},
 			&model.BugReport{},
+			&model.UserMemory{},
+			&model.BrandKit{},
 		)
 	})
 	return db, dbErr

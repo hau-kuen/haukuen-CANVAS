@@ -10,6 +10,7 @@
 ## 操作手册
 
 - [画布节点操作手册](canvas/canvas-node-manual.md)
+- [鞋服 KV & POP 实战使用指南](canvas/sport-kv-workflow-guide.md)
 - [画布快捷键](canvas/canvas-shortcuts.md)
 
 ## 开发文档

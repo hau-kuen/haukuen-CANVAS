@@ -14,6 +14,7 @@ type AgentSkillStore = {
     isLoading: boolean;
     loadSkills: () => Promise<void>;
     importSkill: (file: File) => Promise<AgentSkill>;
+    createSkill: (input: { name: string; description?: string; content: string }) => Promise<AgentSkill>;
     updateSkill: (id: string, patch: Pick<AgentSkill, "name" | "description" | "coverUrl" | "coverStorageKey" | "content">) => Promise<AgentSkill>;
     deleteSkill: (id: string) => Promise<void>;
 };
@@ -60,6 +61,22 @@ export const useAgentSkillStore = create<AgentSkillStore>((set, get) => ({
         const skill = token
             ? await saveUserAgentSkill(token, { name, content })
             : { id: `local-skill-${nanoid()}`, ownerUserId: "", source: "user" as const, name, description: "", coverUrl: "", coverStorageKey: "", content, enabled: true, sort: 0, createdAt: now, updatedAt: now };
+        const userSkills = [skill, ...get().userSkills.filter((item) => item.id !== skill.id)];
+        if (!token) await localSkillStore.setItem(localSkillKey, userSkills);
+        set({ userSkills });
+        return skill;
+    },
+    createSkill: async (input) => {
+        const name = input.name.trim() || "未命名 Skill";
+        const content = input.content.trim();
+        const description = (input.description || "").trim();
+        if (!content) throw new Error("Skill 内容不能为空");
+        if (Array.from(content).length > AGENT_SKILL_CONTENT_MAX_LENGTH) throw new Error("Skill 内容不能超过 20000 字");
+        const token = useUserStore.getState().token;
+        const now = new Date().toISOString();
+        const skill = token
+            ? await saveUserAgentSkill(token, { name, description, content })
+            : { id: `local-skill-${nanoid()}`, ownerUserId: "", source: "user" as const, name, description, coverUrl: "", coverStorageKey: "", content, enabled: true, sort: 0, createdAt: now, updatedAt: now };
         const userSkills = [skill, ...get().userSkills.filter((item) => item.id !== skill.id)];
         if (!token) await localSkillStore.setItem(localSkillKey, userSkills);
         set({ userSkills });

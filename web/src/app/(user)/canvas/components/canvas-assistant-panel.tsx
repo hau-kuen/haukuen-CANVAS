@@ -3,6 +3,7 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
     History,
+    BookOpen,
     Bot,
     Brain,
     Bug,
@@ -112,7 +113,10 @@ type CanvasAssistantPanelProps = {
     onPasteImage: (file: File) => void;
     onOpenUpload: () => void;
     onOpenAssets: () => void;
+    onOpenMemoryBrand?: () => void;
+    onOpenGuide?: () => void;
     onOpenBugReport?: () => void;
+    externalDraft?: { id: number; prompt: string } | null;
     getAgentContext: (state: CanvasAgentState) => CanvasAgentContext;
     getViewportSnapshot?: () => string | null;
     onExecuteAction: (action: CanvasAgentAction, messageReferenceNodeIds: string[]) => Promise<CanvasAgentToolResult>;
@@ -146,7 +150,10 @@ export function CanvasAssistantPanel({
     onPasteImage,
     onOpenUpload,
     onOpenAssets,
+    onOpenMemoryBrand,
+    onOpenGuide,
     onOpenBugReport,
+    externalDraft,
     getAgentContext,
     getViewportSnapshot,
     onExecuteAction,
@@ -163,6 +170,14 @@ export function CanvasAssistantPanel({
     const mode = agentConfig.mode || "api";
     const abortRef = useRef<AbortController | null>(null);
     const consumedInitialRequestRef = useRef<typeof initialRequest>(null);
+    const consumedExternalDraftIdRef = useRef<number>(0);
+
+    useEffect(() => {
+        if (!externalDraft || externalDraft.id === consumedExternalDraftIdRef.current) return;
+        consumedExternalDraftIdRef.current = externalDraft.id;
+        setView("chat");
+        setPrompt(externalDraft.prompt);
+    }, [externalDraft]);
     const pendingDeleteRef = useRef<PendingDeleteConfirmation | null>(null);
     const messageListRef = useRef<HTMLDivElement>(null);
     const followMessagesRef = useRef(true);
@@ -781,6 +796,16 @@ export function CanvasAssistantPanel({
                         <Tooltip title="Agent 设置">
                             <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" style={iconButtonStyle} icon={<Settings2 className="size-4" />} onClick={() => setSettingsOpen(true)} />
                         </Tooltip>
+                        {onOpenMemoryBrand ? (
+                            <Tooltip title="跨项目长期记忆 & 品牌资产包">
+                                <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" style={iconButtonStyle} icon={<Brain className="size-4" />} onClick={onOpenMemoryBrand} />
+                            </Tooltip>
+                        ) : null}
+                        {onOpenGuide ? (
+                            <Tooltip title="实战使用说明（科技跑鞋 KV & 运动休闲 POP）">
+                                <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" style={iconButtonStyle} icon={<BookOpen className="size-4" />} onClick={onOpenGuide} />
+                            </Tooltip>
+                        ) : null}
                         {onOpenBugReport ? (
                             <Tooltip title="一键报错 / 程序自检">
                                 <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" style={iconButtonStyle} icon={<Bug className="size-4" />} onClick={onOpenBugReport} />

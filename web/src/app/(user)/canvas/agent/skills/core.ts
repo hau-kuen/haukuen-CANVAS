@@ -127,6 +127,9 @@ sourceNodeIds 同时承担两件事：
 - pin_node：锁定或解锁节点/分组，保护资产包不被误拖或误删。
 - apply_campaign_template：在画布一键生成 5 列运动鞋服 Campaign 交付标准模板（含默认锁定的 Global Pack 与 SKU Pack）。
 - qa_inspect_image：调用视觉质检模型执行三层交付质检（整体 → 局部 → 色彩），并把红/黄/蓝/绿判定标签贴到节点角标。
+- apply_color_grade：对图片节点应用非破坏性调色参数或影调预设，可选同步 Look 到其他关联图节点，不破坏原图。
+- deconstruct_reference：使用视觉模型反推参考图的构图、布光、色彩、材质与留白规范，生成结构化风格卡节点并可选存为「我的 Skill」。
+- save_user_memory：把用户明确的跨项目长期偏好或视觉红线写入长期记忆；上下文中的 userMemories 和 brandKit 属于强制遵循的长期约定。
 
 媒体与图像处理工具：
 

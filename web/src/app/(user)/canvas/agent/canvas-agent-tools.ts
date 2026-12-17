@@ -27,6 +27,9 @@ export const CANVAS_AGENT_ACTION_NAMES = [
     "pin_node",
     "apply_campaign_template",
     "qa_inspect_image",
+    "apply_color_grade",
+    "deconstruct_reference",
+    "save_user_memory",
     "generate_image",
     "edit_image",
     "split_image",
@@ -134,6 +137,9 @@ const ARG_KEY_ALIASES: Record<string, string> = {
     camera_distance: "cameraDistance",
     wide_angle: "wideAngle",
     target_node_id: "targetNodeId",
+    sync_to_node_ids: "syncToNodeIds",
+    save_as_skill: "saveAsSkill",
+    skill_name: "skillName",
 };
 
 function defineTool(name: CanvasAgentActionName, description: string, properties: Record<string, unknown> = {}, required?: string[]): CanvasAgentToolDefinition {
@@ -219,6 +225,46 @@ export const CANVAS_AGENT_TOOLS: CanvasAgentToolDefinition[] = [
     defineTool("pin_node", "锁定或解锁画布节点（支持单个或 Group）。锁定后防止误拖、防止自动排版打乱空间记忆、防止误删。", { nodeId: STRING, pinned: { type: "boolean", description: "true 锁定，false 解锁。" } }, ["nodeId", "pinned"]),
     defineTool("apply_campaign_template", "在当前画布插入标准 5 列运动鞋服 Campaign 交付模板（包含默认锁定的 Global Pack 全局资产条、SKU & Talent Pack 资产包及 4 条工作流泳道指引）。", { title: { type: "string", description: "可选 Campaign 标题，默认「运动鞋服 Campaign」。" } }),
     defineTool("qa_inspect_image", "调用视觉质检模型对已有图片节点执行三层商业交付质检（整体透视比例 → 局部鞋服/Logo/面料细节 → 色彩本色与系列一致），并将红/黄/蓝/绿判定标签写入节点角标。", { nodeId: STRING, focus: { type: "string", description: "可选本次重点核查项，如鞋面网眼、Logo 位置或主色偏差。" }, referenceNodeIds: STRING_ARRAY }, ["nodeId"]),
+    defineTool(
+        "apply_color_grade",
+        "对图片节点应用非破坏性调色参数（曝光/对比/饱和/色温/色调/高光/阴影/颗粒或快捷预设），可选同步 Look 到同系列关联图片节点，或重置调色。",
+        {
+            nodeId: STRING,
+            preset: { type: "string", enum: ["neutral", "sport_crisp", "warm_editorial", "urban_matte", "neon_pop"], description: "可选快捷影调预设。" },
+            exposure: { type: "number", minimum: -100, maximum: 100 },
+            contrast: { type: "number", minimum: -100, maximum: 100 },
+            saturation: { type: "number", minimum: -100, maximum: 100 },
+            temperature: { type: "number", minimum: -100, maximum: 100 },
+            tint: { type: "number", minimum: -100, maximum: 100 },
+            highlights: { type: "number", minimum: -100, maximum: 100 },
+            shadows: { type: "number", minimum: -100, maximum: 100 },
+            grain: { type: "number", minimum: 0, maximum: 100 },
+            syncToNodeIds: { ...STRING_ARRAY, description: "可选将该调色 Look 同步到其他图片节点 ID 列表。" },
+            reset: { type: "boolean", description: "true 时清除该节点的非破坏性调色。" },
+        },
+        ["nodeId"],
+    ),
+    defineTool(
+        "deconstruct_reference",
+        "使用视觉模型将画布参考图反推为结构化商业视觉规则卡（构图/布光/色彩/材质/留白/提示词骨架），在右侧生成文本节点，并可选一键沉淀为「我的 Skill」。",
+        {
+            nodeId: STRING,
+            focus: { type: "string", description: "可选反推侧重点，如布光与鞋面质感或模特 POP 版式。" },
+            saveAsSkill: { type: "boolean", description: "true 时自动保存到用户的个人 Skill 库。" },
+            skillName: { type: "string", description: "可选自定义保存的 Skill 名称。" },
+        },
+        ["nodeId"],
+    ),
+    defineTool(
+        "save_user_memory",
+        "保存一条跨画布项目生效的用户长期偏好或视觉红线；当用户说「以后记住…」或明确提出长期规范时调用。",
+        {
+            category: { type: "string", enum: ["preference", "style", "avoid", "workflow"], description: "记忆分类，默认 preference。" },
+            title: { type: "string", description: "简短标题（可选）。" },
+            content: { type: "string", description: "具体可执行的长期规则或偏好内容。" },
+        },
+        ["content"],
+    ),
     defineTool(
         "generate_image",
         "创建图片节点和来源连线，并按 Agent 自动生成设置决定是否提交现有图片任务链路。sourceNodeIds 只放真实直接来源，独立生成传空数组；省略时默认沿用本轮引用节点。图片按数组顺序编号为图片1、图片2。",
@@ -482,6 +528,63 @@ export function normalizeCanvasAgentAction(name: unknown, args: unknown, id = na
             };
             break;
         }
+        case "apply_color_grade": {
+            const preset = optionalString(input.preset);
+            if (preset && !["neutral", "sport_crisp", "warm_editorial", "urban_matte", "neon_pop"].includes(preset)) {
+                throw new Error("preset 必须是 neutral、sport_crisp、warm_editorial、urban_matte 或 neon_pop");
+            }
+            const clampGradeNum = (value: unknown, min: number, max: number) => {
+                if (value === undefined || value === null || value === "") return undefined;
+                const n = coerceNumber(value);
+                if (typeof n !== "number" || !Number.isFinite(n)) return undefined;
+                return Math.max(min, Math.min(max, Math.round(n)));
+            };
+            const exposure = clampGradeNum(input.exposure, -100, 100);
+            const contrast = clampGradeNum(input.contrast, -100, 100);
+            const saturation = clampGradeNum(input.saturation, -100, 100);
+            const temperature = clampGradeNum(input.temperature, -100, 100);
+            const tint = clampGradeNum(input.tint, -100, 100);
+            const highlights = clampGradeNum(input.highlights, -100, 100);
+            const shadows = clampGradeNum(input.shadows, -100, 100);
+            const grain = clampGradeNum(input.grain, 0, 100);
+            const syncToNodeIds = optionalStringArray(input.syncToNodeIds, "syncToNodeIds");
+            const reset = optionalBoolean(input.reset, "reset");
+            normalized = {
+                nodeId: requiredString(input.nodeId, "nodeId"),
+                ...(preset ? { preset } : {}),
+                ...(exposure !== undefined ? { exposure } : {}),
+                ...(contrast !== undefined ? { contrast } : {}),
+                ...(saturation !== undefined ? { saturation } : {}),
+                ...(temperature !== undefined ? { temperature } : {}),
+                ...(tint !== undefined ? { tint } : {}),
+                ...(highlights !== undefined ? { highlights } : {}),
+                ...(shadows !== undefined ? { shadows } : {}),
+                ...(grain !== undefined ? { grain } : {}),
+                ...(syncToNodeIds?.length ? { syncToNodeIds } : {}),
+                ...(reset !== undefined ? { reset } : {}),
+            };
+            break;
+        }
+        case "deconstruct_reference": {
+            const saveAsSkill = optionalBoolean(input.saveAsSkill, "saveAsSkill");
+            normalized = {
+                nodeId: requiredString(input.nodeId, "nodeId"),
+                ...(optionalString(input.focus) ? { focus: optionalString(input.focus) } : {}),
+                ...(saveAsSkill !== undefined ? { saveAsSkill } : {}),
+                ...(optionalString(input.skillName) ? { skillName: optionalString(input.skillName) } : {}),
+            };
+            break;
+        }
+        case "save_user_memory": {
+            const rawCat = optionalString(input.category);
+            const category = rawCat && ["preference", "style", "avoid", "workflow"].includes(rawCat) ? rawCat : "preference";
+            normalized = {
+                category,
+                ...(optionalString(input.title) ? { title: optionalString(input.title) } : {}),
+                content: requiredString(input.content, "content"),
+            };
+            break;
+        }
         case "generate_image":
         case "edit_image": {
             const sourceNodeIds = optionalStringArray(input.sourceNodeIds, "sourceNodeIds");
@@ -728,6 +831,9 @@ export function canvasAgentActionLabel(action: CanvasAgentAction, catalog?: Arra
         pin_node: "正在更新节点锁定状态",
         apply_campaign_template: "正在插入 Campaign 标准模板",
         qa_inspect_image: "正在执行三层 QA 视觉快检",
+        apply_color_grade: "正在应用非破坏性调色",
+        deconstruct_reference: "正在反推参考图视觉风格",
+        save_user_memory: "正在保存跨项目长期记忆",
         generate_image: "正在创建图片节点",
         edit_image: "正在创建图片编辑节点",
         split_image: "正在切分图片",
@@ -752,7 +858,7 @@ export function isCanvasAgentMediaAction(action: CanvasAgentAction) {
 }
 
 export function userLikelyRequestedCanvasAction(text: string) {
-    return /(?:创建|新增|插入|修改|更新|删除|连接|连线|分组|整理|生成|生图|改图|切图|拆图|裁剪|放大|拼回|多角度|换角度|换装|执行|拆成|拆分|放到画布|开始做|(?:做|制作|添加|补充|移除|去掉).{0,8}(?:视频|音频|配音|旁白))/i.test(text);
+    return /(?:创建|新增|插入|修改|更新|删除|连接|连线|分组|整理|生成|生图|改图|切图|拆图|裁剪|放大|拼回|多角度|换角度|换装|调色|反推|记住|锁定|模板|质检|快检|执行|拆成|拆分|放到画布|开始做|(?:做|制作|添加|补充|移除|去掉).{0,8}(?:视频|音频|配音|旁白))/i.test(text);
 }
 
 function extractJsonObject(content: string) {

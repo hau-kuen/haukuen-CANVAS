@@ -12,6 +12,7 @@ export type CanvasAgentContextNode = {
     inViewport?: boolean;
     pinned?: boolean;
     qaVerdict?: CanvasNodeQaVerdict;
+    hasColorGrade?: boolean;
     cropSource?: CanvasCropSource;
     text?: string;
     mediaUrl?: string;
@@ -27,6 +28,21 @@ export type CanvasAgentContextNode = {
     groupId?: string;
 };
 
+export type CanvasAgentContextMemory = {
+    category: string;
+    title: string;
+    content: string;
+};
+
+export type CanvasAgentContextBrandKit = {
+    name: string;
+    summary?: string;
+    palette?: string[];
+    tone?: string;
+    logoNotes?: string;
+    forbidden?: string;
+};
+
 export type CanvasAgentContext = {
     project: {
         id: string;
@@ -35,6 +51,8 @@ export type CanvasAgentContext = {
         connectionCount: number;
     };
     agentState: CanvasAgentState;
+    userMemories?: CanvasAgentContextMemory[];
+    brandKit?: CanvasAgentContextBrandKit;
     selectedNodeIds: string[];
     viewport?: { x: number; y: number; width: number; height: number; zoom: number };
     nodes: CanvasAgentContextNode[];
@@ -78,6 +96,8 @@ type BuildCanvasAgentContextInput = {
     config: AiConfig;
     autoGenerateMedia: boolean;
     agentState: CanvasAgentState;
+    userMemories?: CanvasAgentContextMemory[];
+    brandKit?: CanvasAgentContextBrandKit;
 };
 
 const MAX_CONTEXT_NODES = 120;
@@ -131,6 +151,8 @@ export function buildCanvasAgentContext(input: BuildCanvasAgentContextInput): Ca
             connectionCount: input.connections.length,
         },
         agentState: input.agentState,
+        ...(input.userMemories?.length ? { userMemories: input.userMemories.slice(0, 20) } : {}),
+        ...(input.brandKit ? { brandKit: input.brandKit } : {}),
         selectedNodeIds,
         ...(viewportRect ? { viewport: viewportRect } : {}),
         nodes: orderedNodes.map((node) => summarizeNode(node, viewportRect)),
@@ -195,6 +217,7 @@ function summarizeNode(node: CanvasNodeData, viewport?: { x: number; y: number; 
         ...(inViewport !== undefined ? { inViewport } : {}),
         ...(node.metadata?.pinned ? { pinned: true } : {}),
         ...(node.metadata?.qaReview?.verdict ? { qaVerdict: node.metadata.qaReview.verdict } : {}),
+        ...(node.metadata?.colorGrade?.enabled ? { hasColorGrade: true } : {}),
         ...(node.metadata?.cropSource ? { cropSource: node.metadata.cropSource } : {}),
         text: isText && content ? content.slice(0, MAX_TEXT_LENGTH) : undefined,
         mediaUrl,

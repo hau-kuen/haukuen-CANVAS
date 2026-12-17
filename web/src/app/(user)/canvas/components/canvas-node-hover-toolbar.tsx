@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { Download, Ellipsis, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Pin, PinOff, Plus, RefreshCw, Scissors, Settings2, ShieldCheck, Star, Tag, Trash2, Upload, Video } from "lucide-react";
+import { Download, Ellipsis, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Pin, PinOff, Plus, RefreshCw, Scissors, Settings2, ShieldCheck, Sliders, Star, Tag, Trash2, Upload, Video, Wand2 } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
@@ -35,6 +35,8 @@ type CanvasNodeHoverToolbarProps = {
     onCrop: (node: CanvasNodeData) => void;
     onCompositeBack?: (node: CanvasNodeData) => void;
     onQaInspect?: (node: CanvasNodeData) => void;
+    onColorGrade?: (node: CanvasNodeData) => void;
+    onDeconstructReference?: (node: CanvasNodeData) => void;
     onTogglePin?: (node: CanvasNodeData) => void;
     onSplit: (node: CanvasNodeData) => void;
     onUpscale: (node: CanvasNodeData) => void;
@@ -79,6 +81,8 @@ export function CanvasNodeHoverToolbar({
     onCrop,
     onCompositeBack,
     onQaInspect,
+    onColorGrade,
+    onDeconstructReference,
     onTogglePin,
     onSplit,
     onUpscale,
@@ -236,10 +240,31 @@ export function CanvasNodeHoverToolbar({
             onClick: () => onCompositeBack(node),
         }
         : null;
+    const colorGradeTool: ToolbarTool | null = hasImage && onColorGrade
+        ? {
+            id: "colorGrade",
+            title: "非破坏性调色、.cube 3D LUT、主体保护画笔与同组 Look 同步",
+            label: "调色",
+            icon: <Sliders className="size-4" />,
+            active: Boolean(node.metadata?.colorGrade?.enabled),
+            onClick: () => onColorGrade(node),
+        }
+        : null;
+    const deconstructTool: ToolbarTool | null = hasImage && onDeconstructReference
+        ? {
+            id: "deconstructReference",
+            title: "反推参考图的构图/布光/色彩/材质规则卡，支持一键沉淀为我的 Skill",
+            label: "反推 Skill",
+            icon: <Wand2 className="size-4" />,
+            onClick: () => onDeconstructReference(node),
+        }
+        : null;
     const toolbarTools = hasImage
         ? [
             ...(pinImageTool ? [pinImageTool] : []),
             ...(qaTool ? [qaTool] : []),
+            ...(colorGradeTool ? [colorGradeTool] : []),
+            ...(deconstructTool ? [deconstructTool] : []),
             ...(compositeBackTool ? [compositeBackTool] : []),
             ...imageToolOrder.filter((id) => quickImageToolIdSet.has(id)).map((id) => nodeToolbarTools.find((tool) => tool.id === id)).filter((tool): tool is ToolbarTool => Boolean(tool)),
         ]

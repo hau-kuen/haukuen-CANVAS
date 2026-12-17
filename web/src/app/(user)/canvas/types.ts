@@ -56,6 +56,24 @@ export type CanvasNodeInputSnapshot = {
     cropRect?: { x: number; y: number; width: number; height: number };
 };
 
+export type CanvasNodeColorGrade = {
+    enabled: boolean;
+    exposure: number;
+    contrast: number;
+    saturation: number;
+    temperature: number;
+    tint: number;
+    highlights: number;
+    shadows: number;
+    grain: number;
+    lutName?: string;
+    lutSize?: number;
+    lutCubeText?: string;
+    lutStrength?: number;
+    protectMaskDataUrl?: string;
+    referenceLookNodeId?: string;
+};
+
 export type CanvasNodeMetadata = {
     content?: string;
     groupId?: string;
@@ -146,6 +164,7 @@ export type CanvasNodeMetadata = {
     pinned?: boolean;
     qaReview?: CanvasNodeQaReview;
     inputSnapshot?: CanvasNodeInputSnapshot;
+    colorGrade?: CanvasNodeColorGrade;
 };
 
 export type CanvasDirectorPanorama = {

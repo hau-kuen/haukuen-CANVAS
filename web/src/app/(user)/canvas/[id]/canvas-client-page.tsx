@@ -29,6 +29,7 @@ import { listSoulIds, type SoulReference } from "@/services/api/soul-id";
 import { parseBrandPalette } from "@/services/api/user-memory";
 import { isKIEKlingV3Config, kieKlingOmniVariant } from "@/components/video-settings-panel";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
+import { fetchTeamAssets, uploadTeamAssetJSON } from "@/services/api/team-assets";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useMemoryBrandStore } from "@/stores/use-memory-brand-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -5039,7 +5040,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     const kind = stringValue("kind");
                     const limit = Math.max(1, Math.min(30, Math.floor(Number(args.limit) || 10)));
                     const allAssets = useAssetStore.getState().assets;
-                    const matched = allAssets.filter((asset) => {
+                    const matchedLocal = allAssets.filter((asset) => {
                         if (kind && asset.kind !== kind) return false;
                         if (category && (asset.category || "").toLowerCase() !== category) return false;
                         if (tag && !(asset.tags || []).some((item) => item.toLowerCase() === tag)) return false;
@@ -5052,22 +5053,59 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                             .toLowerCase()
                             .includes(keyword);
                     });
+
+                    // 同步检索局域网服务器团队资产库（含 Eagle 只读索引与团队过稿成图）
+                    let matchedTeam: Array<Record<string, unknown>> = [];
+                    const authToken = useUserStore.getState().token;
+                    if (authToken && (!kind || kind === "image")) {
+                        try {
+                            const teamRes = await fetchTeamAssets(authToken, {
+                                keyword: stringValue("keyword") || undefined,
+                                tag: stringValue("tag") ? [stringValue("tag")] : undefined,
+                                pageSize: limit,
+                            });
+                            matchedTeam = (teamRes.items || []).map((item) => ({
+                                id: item.id,
+                                source: "team-dam",
+                                kind: "image",
+                                title: item.title,
+                                category: item.bucket,
+                                eagleFolder: item.eagleFolder,
+                                qcStatus: item.qcStatus,
+                                featured: item.featured,
+                                tags: item.tags || [],
+                                prompt: item.prompt || "",
+                                model: item.modelName || "",
+                                notes: item.annotation || "",
+                                fileUrl: item.fileUrl,
+                                createdAt: item.createdAt,
+                            }));
+                        } catch {
+                            // 团队库离线或未配置时无缝回退本地我的素材
+                        }
+                    }
+
+                    const localFormatted = matchedLocal.map((asset) => ({
+                        id: asset.id,
+                        source: "my-assets",
+                        kind: asset.kind,
+                        title: asset.title,
+                        category: asset.category || "",
+                        tags: asset.tags || [],
+                        prompt: typeof asset.metadata?.prompt === "string" ? asset.metadata.prompt : "",
+                        model: typeof asset.metadata?.model === "string" ? asset.metadata.model : "",
+                        size: typeof asset.metadata?.size === "string" ? asset.metadata.size : "",
+                        qaVerdict: typeof asset.metadata?.qaVerdict === "string" ? asset.metadata.qaVerdict : "",
+                        notes: typeof asset.metadata?.notes === "string" ? asset.metadata.notes : "",
+                        createdAt: asset.createdAt,
+                    }));
+                    const combined = [...matchedTeam, ...localFormatted].slice(0, limit);
                     return {
                         ok: true,
-                        total: matched.length,
-                        items: matched.slice(0, limit).map((asset) => ({
-                            id: asset.id,
-                            kind: asset.kind,
-                            title: asset.title,
-                            category: asset.category || "",
-                            tags: asset.tags || [],
-                            prompt: typeof asset.metadata?.prompt === "string" ? asset.metadata.prompt : "",
-                            model: typeof asset.metadata?.model === "string" ? asset.metadata.model : "",
-                            size: typeof asset.metadata?.size === "string" ? asset.metadata.size : "",
-                            qaVerdict: typeof asset.metadata?.qaVerdict === "string" ? asset.metadata.qaVerdict : "",
-                            notes: typeof asset.metadata?.notes === "string" ? asset.metadata.notes : "",
-                            createdAt: asset.createdAt,
-                        })),
+                        total: matchedTeam.length + matchedLocal.length,
+                        teamTotal: matchedTeam.length,
+                        localTotal: matchedLocal.length,
+                        items: combined,
                     };
                 }
 
@@ -5130,12 +5168,76 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                             ...(notes ? { notes } : {}),
                         },
                     });
-                    return { ok: true, assetId, title: finalTitle, category, tags, hasPrompt: Boolean(prompt) };
+                    // 若当前账号拥有上传团队资产权限，同步归档到服务器团队库（附带血缘与提示词）
+                    let teamAssetId = "";
+                    const authState = useUserStore.getState();
+                    const canUploadTeam = authState.user?.role === "admin" || authState.user?.permissions?.canUploadTeamAsset !== false;
+                    if (authState.token && canUploadTeam && dataUrl.startsWith("data:")) {
+                        try {
+                            const parentIds = connectionsRef.current
+                                .filter((conn) => conn.toNodeId === node.id)
+                                .map((conn) => {
+                                    const src = getNode(conn.fromNodeId);
+                                    const meta = src?.metadata as Record<string, unknown> | undefined;
+                                    return typeof meta?.assetId === "string" && meta.assetId ? meta.assetId : conn.fromNodeId;
+                                })
+                                .filter((v): v is string => Boolean(v));
+                            const uploaded = await uploadTeamAssetJSON(authState.token, {
+                                bucket: node.metadata.qaReview?.verdict === "pass" ? "selected" : "lighting_sets",
+                                title: finalTitle,
+                                sourceType: "canvas_gen",
+                                dataUrl,
+                                tags,
+                                qcStatus: node.metadata.qaReview?.verdict === "pass" ? "structure_ok" : "raw",
+                                annotation: notes || undefined,
+                                prompt,
+                                modelName: node.metadata.model || undefined,
+                                parentAssetIds: parentIds,
+                            });
+                            teamAssetId = uploaded.id;
+                        } catch {
+                            // 团队库写入失败不影响本地素材保存
+                        }
+                    }
+                    return { ok: true, assetId, ...(teamAssetId ? { teamAssetId } : {}), title: finalTitle, category, tags, hasPrompt: Boolean(prompt) };
                 }
 
                 if (action.name === "insert_asset_to_canvas") {
                     const assetId = stringValue("assetId");
                     const asset = useAssetStore.getState().assets.find((item) => item.id === assetId);
+                    if (!asset && assetId.startsWith("tasset_")) {
+                        // 直接从局域网服务器团队资产库投放（含 Eagle 只读引用与团队精选）
+                        const authToken = useUserStore.getState().token;
+                        const teamList = authToken ? await fetchTeamAssets(authToken, { keyword: "", pageSize: 1, includeRaw: true }).catch(() => null) : null;
+                        void teamList;
+                        const fileUrl = `/api/team-assets/${encodeURIComponent(assetId)}/file`;
+                        const resp = await fetch(fileUrl);
+                        if (!resp.ok) return { ok: false, code: "asset_not_found", message: `找不到团队资产 ${assetId}` };
+                        const blob = await resp.blob();
+                        const bitmap = await createImageBitmap(blob);
+                        const { width, height } = bitmap;
+                        bitmap.close();
+                        const newNodeId = `asset-${nanoid(8)}`;
+                        const pos = nextNodeCenter(CanvasNodeType.Image, []);
+                        const title = stringValue("title") || assetId;
+                        await insertAssetAtRef.current(
+                            {
+                                kind: "image",
+                                title,
+                                prompt: title,
+                                dataUrl: fileUrl,
+                                assetId,
+                                width,
+                                height,
+                                bytes: blob.size,
+                                mimeType: blob.type || "image/jpeg",
+                                source: "asset",
+                            },
+                            pos,
+                            newNodeId,
+                        );
+                        return { ok: true, nodeId: newNodeId, createdNodeIds: [newNodeId], kind: "image", title, source: "team-dam" };
+                    }
                     if (!asset) return { ok: false, code: "asset_not_found", message: `找不到资产 ${assetId}` };
                     const title = stringValue("title") || asset.title;
                     const savedPrompt = typeof asset.metadata?.prompt === "string" ? asset.metadata.prompt : "";

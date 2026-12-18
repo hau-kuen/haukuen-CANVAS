@@ -150,6 +150,23 @@ func New() *gin.Engine {
 	})
 	v1.GET("/user-data/assets", gin.WrapF(handler.UserAssetData))
 	v1.POST("/user-data/assets", gin.WrapF(handler.SaveUserAssetData))
+	v1.GET("/team-assets", gin.WrapF(handler.TeamAssets))
+	v1.GET("/team-assets/stats", gin.WrapF(handler.TeamAssetStats))
+	v1.POST("/team-assets/upload", gin.WrapF(handler.UploadTeamAsset))
+	v1.PATCH("/team-assets/:id", func(c *gin.Context) {
+		handler.UpdateTeamAsset(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.DELETE("/team-assets/:id", func(c *gin.Context) {
+		handler.DeleteTeamAsset(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.POST("/team-assets/eagle/preview", gin.WrapF(handler.PreviewEagleLibrary))
+	v1.POST("/team-assets/eagle/import", gin.WrapF(handler.ImportEagleLibrary))
+	api.GET("/team-assets/:id/file", func(c *gin.Context) {
+		handler.ServeTeamAssetFile(c.Writer, c.Request, c.Param("id"))
+	})
+	api.GET("/team-assets/:id/thumb", func(c *gin.Context) {
+		handler.ServeTeamAssetThumb(c.Writer, c.Request, c.Param("id"))
+	})
 	api.GET("/proxy-image", gin.WrapF(handler.ProxyImage))
 	api.GET("/prompts", middleware.OptionalAuth, gin.WrapF(handler.Prompts))
 	api.GET("/agent-skills", gin.WrapF(handler.AgentSkills))

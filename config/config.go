@@ -21,6 +21,8 @@ type Config struct {
 	DatabaseDSN         string `env:"DATABASE_DSN" envDefault:"data/infinite-canvas.db"`
 	// 团队局域网模式：开启后强制独立账号密码登录，禁止未登录自动顶替默认管理员。
 	RequireLogin        bool   `env:"REQUIRE_LOGIN" envDefault:"false"`
+	// 团队共享资产库根目录（Windows 局域网服务器可设为 D:\CanvasTeamData 等大容量盘路径）。
+	TeamAssetRoot       string `env:"TEAM_ASSET_ROOT" envDefault:"data/team-assets"`
 	LinuxDoAuthorizeURL string `env:"LINUX_DO_AUTHORIZE_URL" envDefault:"https://connect.linux.do/oauth2/authorize"`
 	LinuxDoTokenURL     string `env:"LINUX_DO_TOKEN_URL" envDefault:"https://connect.linux.do/oauth2/token"`
 	LinuxDoUserInfoURL  string `env:"LINUX_DO_USERINFO_URL" envDefault:"https://connect.linux.do/api/user"`

@@ -99,6 +99,7 @@ func DB() (*gorm.DB, error) {
 			&model.BugReport{},
 			&model.UserMemory{},
 			&model.BrandKit{},
+			&model.TeamAsset{},
 		)
 	})
 	return db, dbErr

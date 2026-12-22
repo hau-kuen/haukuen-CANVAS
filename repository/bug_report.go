@@ -12,19 +12,25 @@ func CreateBugReport(item model.BugReport) error {
 	return db.Create(&item).Error
 }
 
-func ListBugReports(q model.Query) (model.BugReportList, error) {
+func ListBugReports(q model.Query, status string, userID string) (model.BugReportList, error) {
 	q.Normalize()
 	db, err := DB()
 	if err != nil {
 		return model.BugReportList{}, err
 	}
 	tx := db.Model(&model.BugReport{})
+	if userID != "" {
+		tx = tx.Where("user_id = ?", userID)
+	}
 	if q.Keyword != "" {
 		like := "%" + q.Keyword + "%"
-		tx = tx.Where("title LIKE ? OR description LIKE ? OR diagnosis LIKE ? OR user_display_name LIKE ?", like, like, like, like)
+		tx = tx.Where("title LIKE ? OR description LIKE ? OR diagnosis LIKE ? OR user_display_name LIKE ? OR admin_reply LIKE ?", like, like, like, like, like)
 	}
 	if q.Category != "" {
 		tx = tx.Where("category = ?", q.Category)
+	}
+	if status != "" {
+		tx = tx.Where("status = ?", status)
 	}
 	var total int64
 	if err := tx.Count(&total).Error; err != nil {
@@ -34,7 +40,39 @@ func ListBugReports(q model.Query) (model.BugReportList, error) {
 	if err := tx.Order("created_at DESC").Offset((q.Page - 1) * q.PageSize).Limit(q.PageSize).Find(&items).Error; err != nil {
 		return model.BugReportList{}, err
 	}
-	return model.BugReportList{Items: items, Total: int(total)}, nil
+	var openCount int64
+	openTx := db.Model(&model.BugReport{}).Where("status IN ?", []string{"open", "in_progress"})
+	if userID != "" {
+		openTx = openTx.Where("user_id = ?", userID)
+	}
+	_ = openTx.Count(&openCount).Error
+	return model.BugReportList{Items: items, Total: int(total), OpenCount: int(openCount)}, nil
+}
+
+func GetBugReportByID(id string) (model.BugReport, bool, error) {
+	db, err := DB()
+	if err != nil {
+		return model.BugReport{}, false, err
+	}
+	var item model.BugReport
+	if err := db.Where("id = ?", id).First(&item).Error; err != nil {
+		if err.Error() == "record not found" {
+			return model.BugReport{}, false, nil
+		}
+		return model.BugReport{}, false, err
+	}
+	return item, true, nil
+}
+
+func UpdateBugReport(item model.BugReport) (model.BugReport, error) {
+	db, err := DB()
+	if err != nil {
+		return model.BugReport{}, err
+	}
+	if err := db.Save(&item).Error; err != nil {
+		return model.BugReport{}, err
+	}
+	return item, nil
 }
 
 func DeleteBugReport(id string) error {

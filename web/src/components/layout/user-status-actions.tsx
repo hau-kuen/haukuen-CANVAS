@@ -1,17 +1,20 @@
 "use client";
 
 import { useState, type CSSProperties, type RefObject } from "react";
-import { App, Avatar, Dropdown, Form, Input, Modal, Tooltip } from "antd";
-import { KeyRound, Keyboard, LogOut, Settings2, Shield } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { App, Avatar, Badge, Dropdown, Form, Input, Modal, Tooltip } from "antd";
+import { Bug, KeyRound, Keyboard, LogOut, Settings2, Shield } from "lucide-react";
 import type { ItemType } from "antd/es/menu/interface";
 import Link from "next/link";
 
 import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
+import { BugReportModal, readBugRepliesSeen } from "@/components/layout/bug-report-modal";
 import { GitHubLink } from "@/components/layout/github-link";
 import { VersionReleaseModal } from "@/components/layout/version-release-modal";
 import { CreditSymbol } from "@/constant/credits";
 import { cn } from "@/lib/utils";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { fetchMyBugReports } from "@/services/api/bug-report";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -31,12 +34,29 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
     const user = useUserStore((state) => state.user);
+    const token = useUserStore((state) => state.token);
     const logout = useUserStore((state) => state.clearSession);
     const changePassword = useUserStore((state) => state.changePassword);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const [passwordModalOpen, setPasswordModalOpen] = useState(false);
     const [savingPassword, setSavingPassword] = useState(false);
+    const [bugModalOpen, setBugModalOpen] = useState(false);
+    const [bugModalTab, setBugModalTab] = useState<"submit" | "mine">("submit");
     const [passwordForm] = Form.useForm<{ oldPassword: string; newPassword: string; confirmPassword: string }>();
+
+    const myBugQuery = useQuery({
+        queryKey: ["my-bug-reports-badge", token],
+        queryFn: () => fetchMyBugReports(token, { page: 1, pageSize: 10 }),
+        enabled: Boolean(token && user && user.role !== "guest"),
+        refetchInterval: 60_000,
+        retry: false,
+    });
+    const latestReplyAt = (myBugQuery.data?.items || [])
+        .map((item) => item.repliedAt || "")
+        .filter(Boolean)
+        .sort()
+        .pop() || "";
+    const hasUnreadReply = Boolean(latestReplyAt && latestReplyAt > readBugRepliesSeen());
 
     const handleChangePassword = async () => {
         try {
@@ -71,6 +91,24 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const menuItems: ItemType[] = [
         { key: "user", disabled: true, label: <span className="font-medium text-current">{userName}</span> },
         ...(user?.role === "admin" ? [{ key: "admin", icon: <Shield className="size-4" />, label: <Link href="/admin">管理后台</Link> }] : []),
+        ...(user
+            ? [
+                  {
+                      key: "bug-feedback",
+                      icon: <Bug className="size-4" />,
+                      label: (
+                          <span className="inline-flex items-center gap-1.5">
+                              <span>反馈与工单</span>
+                              {hasUnreadReply ? <Badge dot /> : null}
+                          </span>
+                      ),
+                      onClick: () => {
+                          setBugModalTab(hasUnreadReply ? "mine" : "submit");
+                          setBugModalOpen(true);
+                      },
+                  },
+              ]
+            : []),
         ...(user ? [{ key: "change-password", icon: <KeyRound className="size-4" />, label: "修改密码", onClick: () => setPasswordModalOpen(true) }] : []),
         ...(onOpenShortcuts ? [{ key: "shortcuts", icon: <Keyboard className="size-4" />, label: "快捷键", onClick: onOpenShortcuts }] : []),
         { type: "divider" },
@@ -109,15 +147,17 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
                 <div ref={accountRef}>
                     <Dropdown open={accountOpen} onOpenChange={onAccountOpenChange} trigger={["click"]} placement="bottomRight" getPopupContainer={getPopupContainer} styles={{ root: { minWidth: 150 } }} menu={{ items: menuItems }}>
                         <button type="button" className="flex size-7 shrink-0 items-center justify-center rounded-full bg-transparent p-0 text-[0] leading-[0] transition" aria-label="账户菜单">
-                            <Avatar
-                                size={24}
-                                src={avatarUrl ? <img src={avatarUrl} alt={userName} referrerPolicy="no-referrer" /> : undefined}
-                                alt={userName}
-                                className="!flex !items-center !justify-center border border-stone-300 bg-transparent text-[11px] font-semibold text-stone-800 transition hover:border-stone-500 hover:text-stone-950 dark:border-stone-700 dark:text-stone-100 dark:hover:border-stone-400 dark:hover:text-white"
-                                style={avatarStyle}
-                            >
-                                {avatarText}
-                            </Avatar>
+                            <Badge dot={hasUnreadReply} offset={[-2, 2]}>
+                                <Avatar
+                                    size={24}
+                                    src={avatarUrl ? <img src={avatarUrl} alt={userName} referrerPolicy="no-referrer" /> : undefined}
+                                    alt={userName}
+                                    className="!flex !items-center !justify-center border border-stone-300 bg-transparent text-[11px] font-semibold text-stone-800 transition hover:border-stone-500 hover:text-stone-950 dark:border-stone-700 dark:text-stone-100 dark:hover:border-stone-400 dark:hover:text-white"
+                                    style={avatarStyle}
+                                >
+                                    {avatarText}
+                                </Avatar>
+                            </Badge>
                         </button>
                     </Dropdown>
                 </div>
@@ -160,6 +200,7 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
                     </Form.Item>
                 </Form>
             </Modal>
+            <BugReportModal open={bugModalOpen} defaultTab={bugModalTab} onClose={() => setBugModalOpen(false)} />
         </div>
     );
 }

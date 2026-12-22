@@ -134,6 +134,7 @@ func SubmitBugReport(ctx context.Context, user *model.AuthUser, input SubmitBugR
 		PageURL:         truncateBugText(SanitizeBugReportText(input.PageURL), 480),
 		Status:          "open",
 		CreatedAt:       now(),
+		UpdatedAt:       now(),
 	}
 	if user != nil && user.ID != "" {
 		report.UserID = user.ID
@@ -175,8 +176,67 @@ func SubmitBugReport(ctx context.Context, user *model.AuthUser, input SubmitBugR
 	return report, nil
 }
 
-func ListBugReports(q model.Query) (model.BugReportList, error) {
-	return repository.ListBugReports(q)
+func ListBugReports(q model.Query, status ...string) (model.BugReportList, error) {
+	statusFilter := ""
+	if len(status) > 0 {
+		statusFilter = strings.TrimSpace(status[0])
+	}
+	return repository.ListBugReports(q, statusFilter, "")
+}
+
+func ListMyBugReports(userID string, q model.Query) (model.BugReportList, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return model.BugReportList{}, safeMessageError{message: "请先登录"}
+	}
+	list, err := repository.ListBugReports(q, "", userID)
+	if err != nil {
+		return model.BugReportList{}, err
+	}
+	for i := range list.Items {
+		list.Items[i].DiagnosticsJSON = ""
+	}
+	return list, nil
+}
+
+func UpdateBugReport(id string, admin model.AuthUser, status string, adminReply *string) (model.BugReport, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return model.BugReport{}, safeMessageError{message: "缺少工单 ID"}
+	}
+	item, ok, err := repository.GetBugReportByID(id)
+	if err != nil {
+		return model.BugReport{}, err
+	}
+	if !ok {
+		return model.BugReport{}, safeMessageError{message: "工单不存在"}
+	}
+	nextStatus := strings.TrimSpace(status)
+	if nextStatus != "" {
+		switch nextStatus {
+		case "open", "in_progress", "resolved", "closed":
+			item.Status = nextStatus
+		default:
+			return model.BugReport{}, safeMessageError{message: "无效的工单状态"}
+		}
+	}
+	if adminReply != nil {
+		cleaned := truncateBugText(strings.TrimSpace(*adminReply), 4000)
+		item.AdminReply = cleaned
+		if cleaned != "" {
+			replier := strings.TrimSpace(admin.DisplayName)
+			if replier == "" {
+				replier = strings.TrimSpace(admin.Username)
+			}
+			if replier == "" {
+				replier = "管理员"
+			}
+			item.RepliedBy = replier
+			item.RepliedAt = now()
+		}
+	}
+	item.UpdatedAt = now()
+	return repository.UpdateBugReport(item)
 }
 
 func DeleteBugReport(id string) error {

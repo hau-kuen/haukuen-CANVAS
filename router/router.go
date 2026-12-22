@@ -151,6 +151,7 @@ func New() *gin.Engine {
 	})
 	v1.GET("/user-data/assets", gin.WrapF(handler.UserAssetData))
 	v1.POST("/user-data/assets", gin.WrapF(handler.SaveUserAssetData))
+	v1.GET("/bug-reports/mine", gin.WrapF(handler.MyBugReports))
 	v1.GET("/team-assets", gin.WrapF(handler.TeamAssets))
 	v1.GET("/team-assets/stats", gin.WrapF(handler.TeamAssetStats))
 	v1.POST("/team-assets/upload", gin.WrapF(handler.UploadTeamAsset))
@@ -199,6 +200,9 @@ func New() *gin.Engine {
 	admin.GET("/ai-logs", gin.WrapF(handler.AdminAICallLogs))
 	admin.DELETE("/ai-logs", gin.WrapF(handler.AdminDeleteAICallLogs))
 	admin.GET("/bug-reports", gin.WrapF(handler.AdminBugReports))
+	admin.PATCH("/bug-reports/:id", func(c *gin.Context) {
+		handler.AdminUpdateBugReport(c.Writer, c.Request, c.Param("id"))
+	})
 	admin.DELETE("/bug-reports/:id", func(c *gin.Context) {
 		handler.AdminDeleteBugReport(c.Writer, c.Request, c.Param("id"))
 	})

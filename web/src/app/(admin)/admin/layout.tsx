@@ -1,7 +1,8 @@
 "use client";
 
-import { AuditOutlined, FileTextOutlined, HomeOutlined, LogoutOutlined, PictureOutlined, SettingOutlined, ToolOutlined, TransactionOutlined, UserOutlined } from "@ant-design/icons";
-import { Button, Flex, Layout, Menu, Typography, theme } from "antd";
+import { AuditOutlined, BugOutlined, FileTextOutlined, HomeOutlined, LogoutOutlined, PictureOutlined, SettingOutlined, ToolOutlined, TransactionOutlined, UserOutlined } from "@ant-design/icons";
+import { useQuery } from "@tanstack/react-query";
+import { Badge, Button, Flex, Layout, Menu, Typography, theme } from "antd";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import type { ReactNode } from "react";
@@ -9,10 +10,12 @@ import { useEffect } from "react";
 
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { adminLayoutStyle } from "@/lib/app-theme";
+import { fetchAdminBugReports } from "@/services/api/bug-report";
 import { useUserStore } from "@/stores/use-user-store";
 
 const adminMenus = [
     { key: "/admin/users", icon: <UserOutlined />, label: "用户管理" },
+    { key: "/admin/bug-reports", icon: <BugOutlined />, label: "反馈工单" },
     { key: "/admin/credit-logs", icon: <TransactionOutlined />, label: "算力点日志" },
     { key: "/admin/ai-logs", icon: <AuditOutlined />, label: "AI 日志" },
     { key: "/admin/prompts", icon: <FileTextOutlined />, label: "提示词管理" },
@@ -41,10 +44,35 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
                 ? "/admin/ai-logs"
                 : pathname.startsWith("/admin/credit-logs")
                   ? "/admin/credit-logs"
-                  : pathname.startsWith("/admin/users")
-                    ? "/admin/users"
-                    : "";
-    const pageTitle = pathname.startsWith("/admin/settings") ? "系统设置" : pathname.startsWith("/admin/assets") ? "素材库管理" : pathname.startsWith("/admin/skills") ? "Skill 管理" : pathname.startsWith("/admin/prompts") ? "提示词管理" : pathname.startsWith("/admin/ai-logs") ? "AI 日志" : pathname.startsWith("/admin/credit-logs") ? "算力点日志" : "用户管理";
+                  : pathname.startsWith("/admin/bug-reports")
+                    ? "/admin/bug-reports"
+                    : pathname.startsWith("/admin/users")
+                      ? "/admin/users"
+                      : "";
+    const pageTitle = pathname.startsWith("/admin/settings")
+        ? "系统设置"
+        : pathname.startsWith("/admin/assets")
+          ? "素材库管理"
+          : pathname.startsWith("/admin/skills")
+            ? "Skill 管理"
+            : pathname.startsWith("/admin/prompts")
+              ? "提示词管理"
+              : pathname.startsWith("/admin/ai-logs")
+                ? "AI 日志"
+                : pathname.startsWith("/admin/credit-logs")
+                  ? "算力点日志"
+                  : pathname.startsWith("/admin/bug-reports")
+                    ? "反馈工单"
+                    : "用户管理";
+
+    const bugCountQuery = useQuery({
+        queryKey: ["admin", "bug-reports-open-count", token],
+        queryFn: () => fetchAdminBugReports(token, { page: 1, pageSize: 1 }),
+        enabled: Boolean(token && user?.role === "admin"),
+        refetchInterval: 60_000,
+        retry: false,
+    });
+    const openBugCount = bugCountQuery.data?.openCount || 0;
 
     useEffect(() => {
         if (!isReady) return;
@@ -81,8 +109,9 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
                     items={adminMenus.map((item) => ({
                         ...item,
                         label: (
-                            <Link href={item.key} style={{ color: "inherit" }}>
-                                {item.label}
+                            <Link href={item.key} style={{ color: "inherit", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                                <span>{item.label}</span>
+                                {item.key === "/admin/bug-reports" && openBugCount > 0 ? <Badge count={openBugCount} size="small" /> : null}
                             </Link>
                         ),
                         style: adminLayoutStyle.menuItem,

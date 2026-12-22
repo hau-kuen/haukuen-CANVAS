@@ -14,12 +14,17 @@ type BugReport struct {
 	PageURL         string `json:"pageUrl" gorm:"size:512"`
 	NotifyStatus    string `json:"notifyStatus" gorm:"size:255"`
 	Status          string `json:"status" gorm:"size:32;index"`
+	AdminReply      string `json:"adminReply" gorm:"type:text"`
+	RepliedBy       string `json:"repliedBy" gorm:"size:191"`
+	RepliedAt       string `json:"repliedAt" gorm:"size:64"`
 	CreatedAt       string `json:"createdAt" gorm:"index"`
+	UpdatedAt       string `json:"updatedAt" gorm:"size:64"`
 }
 
 type BugReportList struct {
-	Items []BugReport `json:"items"`
-	Total int         `json:"total"`
+	Items     []BugReport `json:"items"`
+	Total     int         `json:"total"`
+	OpenCount int         `json:"openCount"`
 }
 
 type BugReportServerErrorItem struct {

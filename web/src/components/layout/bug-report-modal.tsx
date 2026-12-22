@@ -1,15 +1,36 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { App, Button, Collapse, Input, Modal, Select, Switch, Tag } from "antd";
-import { Bug, Copy, Download, Mail, RefreshCw, Send } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { App, Button, Collapse, Empty, Input, Modal, Select, Spin, Switch, Tabs, Tag } from "antd";
+import { Bug, Copy, Download, Mail, MessageSquareText, RefreshCw, Send } from "lucide-react";
 
 import { useCopyText } from "@/hooks/use-copy-text";
 import { formatClientBugMarkdown, runClientSelfCheck, type ClientSelfCheckResult } from "@/lib/bug-diagnostics";
-import { submitBugReport } from "@/services/api/bug-report";
+import { bugCategoryLabel, bugStatusMeta, fetchMyBugReports, submitBugReport } from "@/services/api/bug-report";
 import { useEffectiveConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import type { CanvasAgentState, CanvasNodeData } from "@/app/(user)/canvas/types";
+
+export const BUG_REPLY_SEEN_KEY = "infinite-canvas-bug-reply-seen-v1";
+
+export function markBugRepliesSeen(latestRepliedAt?: string) {
+    if (typeof window === "undefined" || !latestRepliedAt) return;
+    try {
+        window.localStorage.setItem(BUG_REPLY_SEEN_KEY, latestRepliedAt);
+    } catch {
+        // ignore storage errors
+    }
+}
+
+export function readBugRepliesSeen(): string {
+    if (typeof window === "undefined") return "";
+    try {
+        return window.localStorage.getItem(BUG_REPLY_SEEN_KEY) || "";
+    } catch {
+        return "";
+    }
+}
 
 const BUG_CATEGORIES = [
     { label: "画布 / 生图异常", value: "canvas" },
@@ -22,6 +43,7 @@ const BUG_CATEGORIES = [
 export function BugReportModal({
     open,
     onClose,
+    defaultTab = "submit",
     projectId,
     projectTitle,
     nodes,
@@ -29,6 +51,7 @@ export function BugReportModal({
 }: {
     open: boolean;
     onClose: () => void;
+    defaultTab?: "submit" | "mine";
     projectId?: string;
     projectTitle?: string;
     nodes?: CanvasNodeData[];
@@ -36,10 +59,12 @@ export function BugReportModal({
 }) {
     const { message } = App.useApp();
     const copyText = useCopyText();
+    const queryClient = useQueryClient();
     const effectiveConfig = useEffectiveConfig();
     const token = useUserStore((state) => state.token);
     const user = useUserStore((state) => state.user);
 
+    const [activeTab, setActiveTab] = useState<"submit" | "mine">(defaultTab);
     const [category, setCategory] = useState("canvas");
     const [title, setTitle] = useState("");
     const [description, setDescription] = useState("");
@@ -48,6 +73,31 @@ export function BugReportModal({
     const [checking, setChecking] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [check, setCheck] = useState<ClientSelfCheckResult | null>(null);
+
+    const myReportsQuery = useQuery({
+        queryKey: ["my-bug-reports", token],
+        queryFn: () => fetchMyBugReports(token, { page: 1, pageSize: 30 }),
+        enabled: Boolean(open && token),
+        retry: false,
+    });
+    const myItems = myReportsQuery.data?.items || [];
+
+    useEffect(() => {
+        if (open) setActiveTab(defaultTab);
+    }, [open, defaultTab]);
+
+    useEffect(() => {
+        if (!open || activeTab !== "mine" || !myItems.length) return;
+        const latestRepliedAt = myItems
+            .map((item) => item.repliedAt || "")
+            .filter(Boolean)
+            .sort()
+            .pop();
+        if (latestRepliedAt) {
+            markBugRepliesSeen(latestRepliedAt);
+            void queryClient.invalidateQueries({ queryKey: ["my-bug-reports-badge"] });
+        }
+    }, [activeTab, myItems, open, queryClient]);
 
     const performCheck = useCallback(async () => {
         setChecking(true);
@@ -101,11 +151,16 @@ export function BugReportModal({
             }, token || undefined);
             const notifyHint = record.notifyStatus.includes("sent")
                 ? "，并已自动通知开发"
-                : "（已落库留底；也可顺手复制/发邮件给开发）";
+                : "（已进入管理员反馈工单，处理进度可在「我的反馈」查看）";
             message.success(`已提交 BUG 报告 ${record.id}${notifyHint}`);
             setTitle("");
             setDescription("");
-            onClose();
+            await queryClient.invalidateQueries({ queryKey: ["my-bug-reports"] });
+            if (token) {
+                setActiveTab("mine");
+            } else {
+                onClose();
+            }
         } catch (error) {
             message.error(error instanceof Error ? error.message : "提交失败，可点击下方复制或下载报告发给开发");
         } finally {
@@ -145,17 +200,25 @@ export function BugReportModal({
             title={
                 <div className="flex items-center gap-2">
                     <Bug className="size-4 text-rose-500" />
-                    <span>一键报错与程序自检</span>
+                    <span>问题反馈与工单记录</span>
                 </div>
             }
             open={open}
             onCancel={onClose}
-            width={620}
+            width={650}
             centered
             footer={null}
             destroyOnHidden
         >
-            <div className="space-y-4 pt-1">
+            <Tabs
+                activeKey={activeTab}
+                onChange={(key) => setActiveTab(key as "submit" | "mine")}
+                items={[
+                    {
+                        key: "submit",
+                        label: "提交问题",
+                        children: (
+                            <div className="space-y-4 pt-1">
                 <div className="rounded-xl border border-black/10 p-3 dark:border-white/10">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -246,11 +309,75 @@ export function BugReportModal({
                     <div className="flex items-center gap-2">
                         <Button onClick={onClose}>取消</Button>
                         <Button type="primary" icon={<Send className="size-3.5" />} loading={submitting} onClick={() => void handleSubmit()}>
-                            一键提交给开发
+                            一键提交给管理员
                         </Button>
                     </div>
                 </div>
-            </div>
+                            </div>
+                        ),
+                    },
+                    ...(token
+                        ? [
+                              {
+                                  key: "mine",
+                                  label: `我的反馈${myItems.length ? ` (${myItems.length})` : ""}`,
+                                  children: (
+                                      <div className="space-y-3 pt-1">
+                                          <div className="flex items-center justify-between text-xs opacity-70">
+                                              <span>你提交的 BUG 与管理员处理进度会实时同步在这里</span>
+                                              <Button size="small" type="text" icon={<RefreshCw className={`size-3.5 ${myReportsQuery.isFetching ? "animate-spin" : ""}`} />} onClick={() => void myReportsQuery.refetch()}>
+                                                  刷新
+                                              </Button>
+                                          </div>
+                                          {myReportsQuery.isLoading ? (
+                                              <div className="flex justify-center py-12"><Spin /></div>
+                                          ) : myItems.length ? (
+                                              <div className="max-h-[420px] space-y-3 overflow-y-auto pr-1">
+                                                  {myItems.map((item) => {
+                                                      const statusMeta = bugStatusMeta(item.status);
+                                                      return (
+                                                          <div key={item.id} className="rounded-xl border border-black/10 p-3 dark:border-white/10">
+                                                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                                                  <div className="flex flex-wrap items-center gap-1.5">
+                                                                      <span className="text-sm font-medium">{item.title || "问题反馈"}</span>
+                                                                      <Tag className="m-0 text-[11px]">{bugCategoryLabel(item.category)}</Tag>
+                                                                      <Tag color={statusMeta.color} className="m-0 text-[11px]">{statusMeta.label}</Tag>
+                                                                  </div>
+                                                                  <span className="text-xs opacity-55">
+                                                                      {item.createdAt ? new Date(item.createdAt).toLocaleString("zh-CN") : ""}
+                                                                  </span>
+                                                              </div>
+                                                              <p className="mt-2 whitespace-pre-wrap text-xs leading-5 opacity-80">{item.description}</p>
+                                                              {item.adminReply ? (
+                                                                  <div className="mt-2.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 p-2.5 text-xs leading-5">
+                                                                      <div className="mb-1 flex items-center justify-between font-medium text-emerald-700 dark:text-emerald-300">
+                                                                          <span className="inline-flex items-center gap-1">
+                                                                              <MessageSquareText className="size-3.5" />
+                                                                              {item.repliedBy || "管理员"}回复
+                                                                          </span>
+                                                                          <span className="opacity-70">
+                                                                              {item.repliedAt ? new Date(item.repliedAt).toLocaleString("zh-CN") : ""}
+                                                                          </span>
+                                                                      </div>
+                                                                      <div className="whitespace-pre-wrap">{item.adminReply}</div>
+                                                                  </div>
+                                                              ) : (
+                                                                  <div className="mt-2 text-xs opacity-45">管理员暂未回复，可留意后续状态更新</div>
+                                                              )}
+                                                          </div>
+                                                      );
+                                                  })}
+                                              </div>
+                                          ) : (
+                                              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无反馈记录" className="py-12" />
+                                          )}
+                                      </div>
+                                  ),
+                              },
+                          ]
+                        : []),
+                ]}
+            />
         </Modal>
     );
 }

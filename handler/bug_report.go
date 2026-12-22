@@ -52,13 +52,47 @@ func SubmitBugReport(w http.ResponseWriter, r *http.Request) {
 	OK(w, report)
 }
 
-func AdminBugReports(w http.ResponseWriter, r *http.Request) {
-	list, err := service.ListBugReports(parseQuery(r))
+type updateBugReportRequest struct {
+	Status     string  `json:"status"`
+	AdminReply *string `json:"adminReply"`
+}
+
+func MyBugReports(w http.ResponseWriter, r *http.Request) {
+	user, ok := service.UserFromContext(r.Context())
+	if !ok || user.ID == "" {
+		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	list, err := service.ListMyBugReports(user.ID, parseQuery(r))
 	if err != nil {
 		FailError(w, err)
 		return
 	}
 	OK(w, list)
+}
+
+func AdminBugReports(w http.ResponseWriter, r *http.Request) {
+	list, err := service.ListBugReports(parseQuery(r), r.URL.Query().Get("status"))
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, list)
+}
+
+func AdminUpdateBugReport(w http.ResponseWriter, r *http.Request, id string) {
+	admin, _ := service.UserFromContext(r.Context())
+	var request updateBugReportRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		Fail(w, "工单参数格式不正确")
+		return
+	}
+	updated, err := service.UpdateBugReport(id, admin, request.Status, request.AdminReply)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, updated)
 }
 
 func AdminDeleteBugReport(w http.ResponseWriter, _ *http.Request, id string) {

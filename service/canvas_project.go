@@ -113,6 +113,7 @@ func SaveCurrentUserCanvasProject(
 	if saved.DeletedAt != "" {
 		return nil, errors.New("画布项目已删除")
 	}
+	backupCanvasProjectSnapshot(user, saved)
 	return json.RawMessage(saved.ProjectData), nil
 }
 
@@ -137,6 +138,9 @@ func SyncCurrentUserCanvasProjects(
 	saved, err := repository.SaveUserCanvasProjects(user.ID, projects)
 	if err != nil {
 		return nil, err
+	}
+	for _, project := range saved {
+		backupCanvasProjectSnapshot(user, project)
 	}
 	return canvasProjectData(saved), nil
 }

@@ -23,6 +23,8 @@ type Config struct {
 	RequireLogin        bool   `env:"REQUIRE_LOGIN" envDefault:"false"`
 	// 团队共享资产库根目录（Windows 局域网服务器可设为 D:\CanvasTeamData 等大容量盘路径）。
 	TeamAssetRoot       string `env:"TEAM_ASSET_ROOT" envDefault:"data/team-assets"`
+	// 画布工程 JSON 自动快照备份目录（未手动指定且使用文件型 SQLite 时自动落到数据库同级 canvas-backups）。
+	CanvasBackupDir     string `env:"CANVAS_BACKUP_DIR" envDefault:"data/canvas-backups"`
 	LinuxDoAuthorizeURL string `env:"LINUX_DO_AUTHORIZE_URL" envDefault:"https://connect.linux.do/oauth2/authorize"`
 	LinuxDoTokenURL     string `env:"LINUX_DO_TOKEN_URL" envDefault:"https://connect.linux.do/oauth2/token"`
 	LinuxDoUserInfoURL  string `env:"LINUX_DO_USERINFO_URL" envDefault:"https://connect.linux.do/api/user"`

@@ -165,7 +165,7 @@ function resolveRequestSize(quality: string | undefined, size: string) {
     return resolveSize(quality && QUALITY_BASE[quality] ? quality : "low", value);
 }
 
-function createImageRequestParams(config: AiConfig): ImageRequestParams {
+export function createImageRequestParams(config: AiConfig): ImageRequestParams {
     const normalizedQuality = normalizeQuality(config.quality);
     const zhipu = isZhipuImageModel(config.model);
     const quality = zhipu ? normalizeZhipuImageQuality(config.model, normalizedQuality) : normalizedQuality;
@@ -201,7 +201,7 @@ function normalizeZhipuImageQuality(model: string, quality: string) {
     return quality === "high" || quality === "hd" ? "hd" : "standard";
 }
 
-function applyImageGenerationParams(body: Record<string, unknown>, config: AiConfig, params: ImageRequestParams, operation: "generation" | "edit" = "generation") {
+export function applyImageGenerationParams(body: Record<string, unknown>, config: AiConfig, params: ImageRequestParams, operation: "generation" | "edit" = "generation") {
     const model = config.model.trim().toLowerCase();
     const zhipu = isZhipuImageModel(model);
     if (zhipu) {
@@ -227,6 +227,21 @@ function applyImageGenerationParams(body: Record<string, unknown>, config: AiCon
         if (params.quality !== "auto") {
             body.resolution = operation === "edit" && model.includes("edit") ? "1k" : QUALITY_BASE[params.quality] > 1024 ? "2k" : "1k";
         }
+        return;
+    }
+
+    if (isNanoBananaModel(model) && channelProtocolForConfig(config) === "openai") {
+        const image = geminiImageSettings(config.model, config.quality, config.size, params.size);
+        if (params.size) body.size = params.size;
+        if (image.aspectRatio) body.aspect_ratio = image.aspectRatio;
+        if (image.imageSize) body.image_size = image.imageSize;
+        if (image.aspectRatio || image.imageSize) {
+            body.image_config = {
+                ...(image.aspectRatio ? { aspect_ratio: image.aspectRatio } : {}),
+                ...(image.imageSize ? { image_size: image.imageSize } : {}),
+            };
+        }
+        if (params.quality && params.quality !== "auto" && !config.codexCli) body.quality = params.quality;
         return;
     }
 
@@ -870,7 +885,7 @@ function createResponsesInput(config: AiConfig, prompt: string, inputImageDataUr
     ];
 }
 
-function createChatImageBody(config: AiConfig, prompt: string, inputImageDataUrls: string[], params: ImageRequestParams) {
+export function createChatImageBody(config: AiConfig, prompt: string, inputImageDataUrls: string[], params: ImageRequestParams) {
     const image = geminiImageSettings(config.model, config.quality, config.size, params.size);
     const imageConfig = {
         ...(image.aspectRatio ? { aspect_ratio: image.aspectRatio } : {}),
@@ -1180,27 +1195,12 @@ async function createCanvasImageTaskRequest(config: AiConfig & { seedIndex?: num
     }
     if (references.length && isNanoBananaModel(config.model)) {
         const inputImageDataUrls = (await Promise.all(references.map((image) => imageToDataUrl(image)))).filter(Boolean);
-        // 实测（2026-11-23）：grsai 的 /draw/nano-banana 只做文生图，会无视 image 字段
-        // （返回图的比例和内容都与参考图无关，表现为"乱生成"）。
-        // 图生图 / 编辑必须走 chat/completions：带 image_url（dataURL 或公网 URL）实测
-        // 保持原图尺寸、参考图生效，约 18–22 秒。刻意不传 image_config，避免画幅被改。
-        const text = withPromptGuard(config, withSystemPrompt(config, prompt));
-        const body = {
-            model: config.model,
-            messages: [{
-                role: "user",
-                content: [
-                    { type: "text", text },
-                    ...inputImageDataUrls.map((url) => ({ type: "image_url", image_url: { url } })),
-                ],
-            }],
-            modalities: ["image", "text"],
-            stream: false,
-        };
+        // 实测（2026-11-23）：grsai 的 /draw/nano-banana 只做文生图，会无视 image 字段；
+        // 图生图 / 编辑走 /chat/completions，并按需通过 image_config 透传用户选定的比例与 1K/2K/4K 分辨率（auto 时不传 aspect_ratio，保留原图画幅）。
         return {
             method: "POST",
             headers: jsonHeaders,
-            body: JSON.stringify({ endpoint: "/chat/completions", ...meta, request: body }),
+            body: JSON.stringify({ endpoint: "/chat/completions", ...meta, request: createChatImageBody(config, prompt, inputImageDataUrls, params) }),
         };
     }
     if (references.length && isGrok2APIImageConfig(config)) {
@@ -1395,30 +1395,53 @@ async function createGeminiImageBody(config: AiConfig, prompt: string, reference
     };
 }
 
-function geminiImageSettings(model: string, quality: string, size: string, resolvedSize?: string) {
+export function geminiImageSettings(model: string, quality: string, size: string, _resolvedSize?: string) {
     const aspectRatio = normalizeGeminiImageRatio(size);
-    const normalizedQuality = quality.trim().toLowerCase();
-    const preset = `${size} ${resolvedSize || ""}`.toLowerCase();
-    const imageSize = normalizedQuality === "low" ? "1K" : normalizedQuality === "medium" ? "2K" : normalizedQuality === "high" ? "4K" : preset.includes("6272x2688") || preset.includes("3840x2160") || preset.includes("2160x3840") ? "4K" : preset.includes("2048x") || preset.includes("3136x1344") ? "2K" : "";
+    const normalizedQuality = normalizeQuality(quality);
+    const qualityTier = normalizedQuality === "low" || normalizedQuality === "standard"
+        ? "1K"
+        : normalizedQuality === "medium" || normalizedQuality === "hd"
+            ? "2K"
+            : normalizedQuality === "high"
+                ? "4K"
+                : "";
+    const sizeTier = resolveExplicitImageSizeTier(size);
+    const tierRank: Record<string, number> = { "1K": 1, "2K": 2, "4K": 3 };
+    const imageSize = sizeTier && qualityTier
+        ? (tierRank[sizeTier] >= tierRank[qualityTier] ? sizeTier : qualityTier)
+        : qualityTier || sizeTier;
     return {
         ...(aspectRatio ? { aspectRatio } : {}),
         ...(!model.toLowerCase().includes("2.5") && imageSize ? { imageSize } : {}),
     };
 }
 
-function normalizeGeminiImageRatio(value: string) {
+function resolveExplicitImageSizeTier(value: string) {
+    const dimensions = value.trim().toLowerCase().match(/^(\d+)x(\d+)$/);
+    if (!dimensions) return "";
+    const width = Number(dimensions[1]);
+    const height = Number(dimensions[2]);
+    if (!width || !height) return "";
+    const longSide = Math.max(width, height);
+    if (longSide >= 3500 || width * height >= 8_000_000) return "4K";
+    if (longSide >= 1700) return "2K";
+    return "";
+}
+
+export function normalizeGeminiImageRatio(value: string) {
     const normalized = value.trim().toLowerCase();
+    if (!normalized || normalized === "auto") return "";
     const exact: Record<string, string> = {
-        "1:1": "1:1", "2048x2048": "1:1", "3:2": "3:2", "2:3": "2:3", "4:3": "4:3", "3:4": "3:4",
+        "1:1": "1:1", "2048x2048": "1:1", "3:2": "3:2", "2:3": "2:3", "4:3": "4:3", "3:4": "3:4", "4:5": "4:5", "5:4": "5:4",
         "16:9": "16:9", "2048x1152": "16:9", "3840x2160": "16:9", "9:16": "9:16", "1152x2048": "9:16", "2160x3840": "9:16",
         "21:9": "21:9", "3136x1344": "21:9", "6272x2688": "21:9",
     };
     if (exact[normalized]) return exact[normalized];
-    if (normalized === "auto") return "";
+    if (/^[1-9]\d*:[1-9]\d*$/.test(normalized)) return normalized;
     const dimensions = normalized.match(/^(\d+)x(\d+)$/);
-    if (!dimensions) return "1:1";
+    if (!dimensions) return "";
     const ratio = Number(dimensions[1]) / Number(dimensions[2]);
-    const ratios: Array<[string, number]> = [["1:1", 1], ["3:2", 1.5], ["2:3", 2 / 3], ["4:3", 4 / 3], ["3:4", 3 / 4], ["16:9", 16 / 9], ["9:16", 9 / 16], ["21:9", 21 / 9]];
+    const ratios: Array<[string, number]> = [["1:1", 1], ["3:2", 1.5], ["2:3", 2 / 3], ["4:3", 4 / 3], ["3:4", 3 / 4], ["4:5", 4 / 5], ["5:4", 5 / 4], ["16:9", 16 / 9], ["9:16", 9 / 16], ["21:9", 21 / 9]];
     return ratios.reduce((best, current) => Math.abs(current[1] - ratio) < Math.abs(best[1] - ratio) ? current : best)[0];
 }
 

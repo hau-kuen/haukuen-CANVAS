@@ -44,9 +44,9 @@ export default function UserLayout({ children }: { children: ReactNode }) {
             const canvasStore = useCanvasStore.getState();
             canvasStore.setSyncEnabled(syncEnabled);
             if (
-                syncCanvasAfterLogin &&
                 syncEnabled &&
-                canvasStore.hydrated
+                canvasStore.hydrated &&
+                (syncCanvasAfterLogin || !canvasStore.hasSyncedRemote(token))
             ) {
                 void canvasStore.syncWithRemote(token, true);
             }

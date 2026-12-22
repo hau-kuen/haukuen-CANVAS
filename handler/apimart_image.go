@@ -86,7 +86,7 @@ func apimartImageConfig(modelName string) apimartInputConfig {
 	case strings.Contains(model, "gemini-3-1-flash-lite"):
 		config.resolutionCase = "upper"
 		config.maxResolution = "1K"
-	case strings.Contains(model, "gemini-3-1"), strings.Contains(model, "gemini-31"), strings.Contains(model, "nano-banana2"):
+	case strings.Contains(model, "gemini-3-1"), strings.Contains(model, "gemini-31"), strings.Contains(model, "nano-banana2"), strings.Contains(model, "nano-banana-2"), strings.Contains(model, "nano-banana3"), strings.Contains(model, "nano-banana-3"):
 		config.resolutionCase = "upper"
 		config.hasCount = false
 	case strings.Contains(model, "gemini-3-pro"), strings.Contains(model, "nano-banana-pro"):

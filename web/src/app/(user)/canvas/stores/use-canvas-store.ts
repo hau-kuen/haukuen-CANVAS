@@ -48,6 +48,7 @@ type CanvasStore = {
     updateProject: (id: string, patch: Partial<Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId" | "agentConfig" | "autoTitlePending" | "backgroundMode" | "showImageInfo" | "viewport" | "sidePanel" | "agentPanel" | "pendingAgentRequest">>) => void;
     syncWithRemote: (token: string, syncEnabled: boolean) => Promise<void>;
     setSyncEnabled: (enabled: boolean) => void;
+    hasSyncedRemote: (token: string) => boolean;
 };
 
 const initialViewport: ViewportTransform = { x: 0, y: 0, k: 1 };
@@ -55,40 +56,82 @@ const CANVAS_STORE_KEY = "infinite-canvas:canvas_store";
 type PersistedCanvasState = Pick<CanvasStore, "projects">;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let queuedPersistState: PersistedCanvasState | null = null;
+let pendingPersistEntry: { name: string; value: StorageValue<CanvasStore> } | null = null;
 let accountCanvasSyncEnabled = false;
+let lastSyncedToken = "";
+let unloadFlushRegistered = false;
+let hydrateReadFailed = false;
+let hadLocalProjectsOnHydrate = false;
+let allowEmptyLocalPersist = false;
 const projectSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingProjectSaves = new Map<string, { token: string; project: CanvasProject }>();
 const savingProjects = new Set<string>();
 
 function waitForUserStoreHydration() {
-    if (useUserStore.persist.hasHydrated()) return Promise.resolve();
+    if (typeof window === "undefined") return Promise.resolve();
+    if (useUserStore.getState().isReady) return Promise.resolve();
 
     return new Promise<void>((resolve) => {
-        let unsubscribe = () => { };
-        unsubscribe = useUserStore.persist.onFinishHydration(() => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
             unsubscribe();
             resolve();
+        };
+        const unsubscribe = useUserStore.subscribe((state) => {
+            if (state.isReady) finish();
         });
-        if (useUserStore.persist.hasHydrated()) {
-            unsubscribe();
-            resolve();
-        }
+        const timer = setTimeout(finish, 3000);
+        if (useUserStore.getState().isReady) finish();
     });
 }
 
-async function flushProjectSave(id: string) {
+function registerUnloadFlush() {
+    if (unloadFlushRegistered || typeof window === "undefined") return;
+    unloadFlushRegistered = true;
+    const flushAll = () => {
+        if (saveTimer && pendingPersistEntry) {
+            clearTimeout(saveTimer);
+            saveTimer = null;
+            const entry = pendingPersistEntry;
+            pendingPersistEntry = null;
+            void localForageStorage.setItem(entry.name, JSON.stringify(entry.value));
+        }
+        const ids = new Set<string>([
+            ...Array.from(projectSaveTimers.keys()),
+            ...Array.from(pendingProjectSaves.keys()),
+        ]);
+        ids.forEach((id) => {
+            const timer = projectSaveTimers.get(id);
+            if (timer) {
+                clearTimeout(timer);
+                projectSaveTimers.delete(id);
+            }
+            void flushProjectSave(id, true);
+        });
+    };
+    window.addEventListener("pagehide", flushAll);
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") flushAll();
+    });
+}
+
+async function flushProjectSave(id: string, keepalive = false) {
     if (savingProjects.has(id) || projectSaveTimers.has(id)) return;
     const pending = pendingProjectSaves.get(id);
     pendingProjectSaves.delete(id);
     if (!pending || !accountCanvasSyncEnabled || useUserStore.getState().token !== pending.token) return;
 
     savingProjects.add(id);
-    await saveCanvasProject(pending.token, pending.project).catch(() => undefined);
+    await saveCanvasProject(pending.token, pending.project, { keepalive }).catch(() => undefined);
     savingProjects.delete(id);
     void flushProjectSave(id);
 }
 
 function queueProjectSave(project: CanvasProject) {
+    registerUnloadFlush();
     const token = useUserStore.getState().token;
     const previous = projectSaveTimers.get(project.id);
     if (previous) clearTimeout(previous);
@@ -160,16 +203,33 @@ async function reconcileCanvasProjects(
 
 const canvasStorage: PersistStorage<CanvasStore> = {
     getItem: async (name) => {
-        await waitForUserStoreHydration();
-        const localValue = await localForageStorage.getItem(name);
+        registerUnloadFlush();
+        hydrateReadFailed = false;
+        hadLocalProjectsOnHydrate = false;
+        allowEmptyLocalPersist = false;
+        await waitForUserStoreHydration().catch(() => undefined);
+        let localValue: string | null = null;
+        try {
+            localValue = await localForageStorage.getItem(name);
+        } catch {
+            hydrateReadFailed = true;
+            localValue = null;
+        }
         const token = useUserStore.getState().token;
-        const localParsed = localValue
-            ? (JSON.parse(localValue) as StorageValue<CanvasStore>)
-            : null;
+        let localParsed: StorageValue<CanvasStore> | null = null;
+        if (localValue) {
+            try {
+                localParsed = JSON.parse(localValue) as StorageValue<CanvasStore>;
+            } catch {
+                hydrateReadFailed = true;
+                localParsed = null;
+            }
+        }
         const localProjects =
             (localParsed?.state as PersistedCanvasState)?.projects || [];
         const localHasData =
             Array.isArray(localProjects) && localProjects.length > 0;
+        if (localHasData) hadLocalProjectsOnHydrate = true;
 
         if (token) {
             try {
@@ -179,6 +239,7 @@ const canvasStorage: PersistStorage<CanvasStore> = {
                 ]);
                 accountCanvasSyncEnabled =
                     userConfig.syncCapabilities?.userData === true;
+                lastSyncedToken = token;
 
                 if (accountCanvasSyncEnabled && localHasData) {
                     const projects = await reconcileCanvasProjects(
@@ -230,7 +291,17 @@ const canvasStorage: PersistStorage<CanvasStore> = {
     },
 
     setItem: (name, value) => {
+        registerUnloadFlush();
         const nextState = value.state as PersistedCanvasState;
+        const nextProjects = Array.isArray(nextState?.projects) ? nextState.projects : [];
+        if (nextProjects.length === 0) {
+            if (hydrateReadFailed) return;
+            if (hadLocalProjectsOnHydrate && !allowEmptyLocalPersist) return;
+        } else {
+            hadLocalProjectsOnHydrate = true;
+            hydrateReadFailed = false;
+            allowEmptyLocalPersist = false;
+        }
         if (
             queuedPersistState &&
             queuedPersistState.projects === nextState.projects
@@ -238,9 +309,11 @@ const canvasStorage: PersistStorage<CanvasStore> = {
             return;
         }
         queuedPersistState = nextState;
+        pendingPersistEntry = { name, value };
         if (saveTimer) clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
             saveTimer = null;
+            pendingPersistEntry = null;
             void localForageStorage.setItem(name, JSON.stringify(value));
         }, 400);
     },
@@ -331,11 +404,13 @@ export const useCanvasStore = create<CanvasStore>()(
                         .filter((project) => ids.includes(project.id))
                         .flatMap((project) => project.nodes.map((node) => `canvas-node:${project.id}:${node.id}`)),
                 );
-                set((state) => ({
-                    projects: state.projects.filter(
-                        (project) => !ids.includes(project.id),
-                    ),
-                }));
+                const remaining = get().projects.filter(
+                    (project) => !ids.includes(project.id),
+                );
+                if (remaining.length === 0) {
+                    allowEmptyLocalPersist = true;
+                }
+                set({ projects: remaining });
             },
             updateProject: (id, patch) => {
                 const project = get().projects.find(
@@ -356,12 +431,13 @@ export const useCanvasStore = create<CanvasStore>()(
             },
             syncWithRemote: async (token, syncEnabled) => {
                 accountCanvasSyncEnabled = syncEnabled;
-                if (!syncEnabled) return;
+                if (!syncEnabled || !get().hydrated) return;
                 const localProjects = get().projects;
                 const remoteProjects = await listCanvasProjects(token).catch(
                     () => null,
                 );
                 if (!remoteProjects) return;
+                lastSyncedToken = token;
                 const projects = await reconcileCanvasProjects(
                     token,
                     remoteProjects,
@@ -371,6 +447,7 @@ export const useCanvasStore = create<CanvasStore>()(
                     clearTimeout(saveTimer);
                     saveTimer = null;
                 }
+                pendingPersistEntry = null;
                 const nextState = { projects };
                 queuedPersistState = nextState;
                 set(nextState);
@@ -381,7 +458,10 @@ export const useCanvasStore = create<CanvasStore>()(
             },
             setSyncEnabled: (enabled) => {
                 accountCanvasSyncEnabled = enabled;
+                if (!enabled) lastSyncedToken = "";
             },
+            hasSyncedRemote: (token) =>
+                Boolean(token) && lastSyncedToken === token,
         }),
         {
             name: CANVAS_STORE_KEY,

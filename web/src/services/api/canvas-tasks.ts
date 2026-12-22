@@ -9,7 +9,23 @@ export async function listCanvasProjects(token: string) {
 export async function saveCanvasProject(
     token: string,
     project: CanvasProject,
+    options?: { keepalive?: boolean },
 ) {
+    if (options?.keepalive && typeof fetch === "function") {
+        const body = JSON.stringify({ data: project });
+        if (body.length <= 60_000) {
+            await fetch("/api/v1/canvas/projects", {
+                method: "POST",
+                keepalive: true,
+                headers: {
+                    "Content-Type": "application/json",
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body,
+            });
+            return project;
+        }
+    }
     return apiPost<CanvasProject>(
         "/api/v1/canvas/projects",
         { data: project },

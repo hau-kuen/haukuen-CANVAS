@@ -14,9 +14,11 @@ import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { fetchAssetLibrary, type AssetLibraryItem } from "@/services/api/assets";
 import { fetchPrompts, type Prompt } from "@/services/api/prompts";
+import { fetchTeamAssets, TEAM_ASSET_BUCKET_OPTIONS, type TeamAsset } from "@/services/api/team-assets";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { useUserStore } from "@/stores/use-user-store";
 
 import { CanvasNodeType, type CanvasNodeData } from "../types";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
@@ -156,7 +158,7 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, open, width, onWidthCh
                     {tab === "canvas" ? (
                         <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} theme={theme} />
                     ) : tab === "assets" ? (
-                        <CanvasAssetsTab theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} />
+                        <CanvasAssetsTab theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} onInsertAsset={onInsertAsset} />
                     ) : (
                         <CanvasPromptsTab theme={theme} onInsert={onInsertAsset} />
                     )}
@@ -280,17 +282,31 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes:
     );
 }
 
-const CanvasAssetsTab = memo(function CanvasAssetsTab({ theme, onAssetDragStart, onAssetDragEnd }: { theme: CanvasTheme; onAssetDragStart: (payload: InsertAssetPayload) => void; onAssetDragEnd: () => void }) {
-    const [source, setSource] = useState<"mine" | "library">("mine");
+const CanvasAssetsTab = memo(function CanvasAssetsTab({
+    theme,
+    onAssetDragStart,
+    onAssetDragEnd,
+    onInsertAsset,
+}: {
+    theme: CanvasTheme;
+    onAssetDragStart: (payload: InsertAssetPayload) => void;
+    onAssetDragEnd: () => void;
+    onInsertAsset: (payload: InsertAssetPayload) => void;
+}) {
+    const token = useUserStore((state) => state.token);
+    const [source, setSource] = useState<"team" | "mine" | "library">(token ? "team" : "mine");
     const [formOpen, setFormOpen] = useState(false);
 
     return (
         <div className="flex h-full flex-col">
             <div className="flex items-center gap-4 px-3 pb-2 pt-1">
+                <AssetSourceTab label="团队图片库" active={source === "team"} theme={theme} onClick={() => setSource("team")} />
                 <AssetSourceTab label="我的素材" active={source === "mine"} theme={theme} onClick={() => setSource("mine")} />
-                <AssetSourceTab label="素材库" active={source === "library"} theme={theme} onClick={() => setSource("library")} />
+                <AssetSourceTab label="公共库" active={source === "library"} theme={theme} onClick={() => setSource("library")} />
             </div>
-            {source === "mine" ? (
+            {source === "team" ? (
+                <TeamAssetsSideTab theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} onInsertAsset={onInsertAsset} />
+            ) : source === "mine" ? (
                 <MyAssetsTab theme={theme} onAdd={() => setFormOpen(true)} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} />
             ) : (
                 <LibraryAssetsTab theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} />
@@ -299,6 +315,130 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({ theme, onAssetDragStart,
         </div>
     );
 });
+
+function TeamAssetsSideTab({
+    theme,
+    onAssetDragStart,
+    onAssetDragEnd,
+    onInsertAsset,
+}: {
+    theme: CanvasTheme;
+    onAssetDragStart: (payload: InsertAssetPayload) => void;
+    onAssetDragEnd: () => void;
+    onInsertAsset: (payload: InsertAssetPayload) => void;
+}) {
+    const token = useUserStore((state) => state.token);
+    const [keyword, setKeyword] = useState("");
+    const [bucket, setBucket] = useState("");
+    const [selectedTags, setSelectedTags] = useState<string[]>([]);
+    const [page, setPage] = useState(1);
+
+    const query = useQuery({
+        queryKey: ["canvas-side-team-assets", token, keyword, bucket, selectedTags, page],
+        queryFn: () => fetchTeamAssets(token, { keyword, bucket, tag: selectedTags, includeRaw: true, page, pageSize: ASSET_PAGE_SIZE }),
+        enabled: Boolean(token),
+        retry: false,
+    });
+    const items = query.data?.items || [];
+    const topTags = query.data?.topTags || [];
+
+    useEffect(() => setPage(1), [keyword, bucket, selectedTags]);
+
+    if (!token) {
+        return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请先登录后查看局域网团队图片库" className="pt-16" />;
+    }
+
+    return (
+        <>
+            <div className="grid grid-cols-2 gap-2 px-3 pb-2">
+                <div className="min-w-0">
+                    <div className="mb-1 text-xs opacity-50" style={{ color: theme.node.text }}>分类桶</div>
+                    <Select
+                        size="small"
+                        className="w-full"
+                        value={bucket}
+                        onChange={setBucket}
+                        options={[{ label: "全部", value: "" }, ...TEAM_ASSET_BUCKET_OPTIONS.map((item) => ({ label: item.label.split(" (")[0], value: item.value }))]}
+                    />
+                </div>
+                <div className="min-w-0">
+                    <div className="mb-1 text-xs opacity-50" style={{ color: theme.node.text }}>标签</div>
+                    <Select
+                        mode="multiple"
+                        size="small"
+                        className="w-full"
+                        value={selectedTags}
+                        placeholder="全部"
+                        allowClear
+                        maxTagCount={1}
+                        onChange={(values) => setSelectedTags(values.includes("") ? [] : values)}
+                        options={topTags.map((tag) => ({ label: `${tag.name} (${tag.count})`, value: tag.name }))}
+                    />
+                </div>
+            </div>
+            <div className="flex items-center gap-2 px-3 pb-2">
+                <Input size="small" allowClear prefix={<Search className="size-3.5 text-stone-400" />} placeholder="搜索团队图片/标签/提示词" value={keyword} onChange={(event) => setKeyword(event.target.value)} />
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+                {query.isLoading ? (
+                    <div className="flex justify-center pt-16"><Spin size="small" /></div>
+                ) : items.length ? (
+                    <div className="grid grid-cols-2 gap-2 px-1 pt-1">
+                        {items.map((item) => {
+                            const payload = teamAssetPayload(item);
+                            return (
+                                <div key={item.id} className="group relative">
+                                    <DraggableAssetCard
+                                        theme={theme}
+                                        title={item.title || "团队图片"}
+                                        savedPrompt={item.prompt}
+                                        payload={payload}
+                                        kind="image"
+                                        imageUrl={item.thumbUrl || item.fileUrl}
+                                        text=""
+                                        onAssetDragStart={onAssetDragStart}
+                                        onAssetDragEnd={onAssetDragEnd}
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => onInsertAsset(payload)}
+                                        title="插入画布"
+                                        className="absolute right-1.5 top-1.5 grid size-6 place-items-center rounded-md bg-black/65 text-white opacity-0 transition hover:bg-black/85 group-hover:opacity-100"
+                                    >
+                                        <Plus className="size-3.5" />
+                                    </button>
+                                    {item.featured ? (
+                                        <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-amber-500/90 px-1.5 py-0.5 text-[10px] font-medium text-white">精选</span>
+                                    ) : null}
+                                </div>
+                            );
+                        })}
+                    </div>
+                ) : (
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无团队图片" className="pt-16" />
+                )}
+                {query.data?.total && query.data.total > ASSET_PAGE_SIZE ? (
+                    <Pagination className="!mt-3 flex justify-center" size="small" current={page} pageSize={ASSET_PAGE_SIZE} total={query.data.total} showSizeChanger={false} onChange={setPage} />
+                ) : null}
+            </div>
+        </>
+    );
+}
+
+function teamAssetPayload(item: TeamAsset): InsertAssetPayload {
+    return {
+        kind: "image",
+        dataUrl: item.fileUrl,
+        title: item.title || "团队图片",
+        prompt: item.prompt || undefined,
+        assetId: item.id,
+        width: item.width || undefined,
+        height: item.height || undefined,
+        bytes: item.sizeBytes || undefined,
+        mimeType: item.mimeType || "image/png",
+        source: "library",
+    };
+}
 
 function AssetSourceTab({ label, active, theme, onClick }: { label: string; active: boolean; theme: CanvasTheme; onClick: () => void }) {
     return (

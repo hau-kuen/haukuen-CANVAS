@@ -1,6 +1,7 @@
 "use client";
 
-import { Copy, Download, PencilLine, Search, Trash2 } from "lucide-react";
+import { CloudUpload, Copy, Download, FolderOpen, PencilLine, Search, Trash2 } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Card, Drawer, Empty, Image, Input, Modal, Pagination, Select, Space, Tag, Typography } from "antd";
 import { saveAs } from "file-saver";
@@ -8,7 +9,9 @@ import { saveAs } from "file-saver";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { formatBytes } from "@/lib/image-utils";
 import { cn } from "@/lib/utils";
+import { syncImageToTeamLibrary } from "@/services/api/team-assets";
 import { useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-store";
+import { useUserStore } from "@/stores/use-user-store";
 import { exportAssets, readAssetPackage } from "./asset-transfer";
 import { AssetFormModal } from "@/components/assets/asset-form-modal";
 
@@ -27,6 +30,11 @@ export default function AssetsPage() {
     const assets = useAssetStore((state) => state.assets);
     const addAsset = useAssetStore((state) => state.addAsset);
     const removeAsset = useAssetStore((state) => state.removeAsset);
+    const token = useUserStore((state) => state.token);
+    const user = useUserStore((state) => state.user);
+    const canUploadTeam = Boolean(token) && (user?.role === "admin" || user?.permissions?.canUploadTeamAsset !== false);
+    const [syncingId, setSyncingId] = useState<string | null>(null);
+    const [syncingAll, setSyncingAll] = useState(false);
     const [keyword, setKeyword] = useState("");
     const [kindFilter, setKindFilter] = useState<AssetKind | "all">("all");
     const [categoryFilter, setCategoryFilter] = useState("");
@@ -110,6 +118,73 @@ export default function AssetsPage() {
         }
     };
 
+    const syncSingleToTeam = async (asset: Asset) => {
+        if (asset.kind !== "image") return;
+        if (!token || !canUploadTeam) {
+            message.warning("当前账号未登录或没有上传团队图片库的权限");
+            return;
+        }
+        setSyncingId(asset.id);
+        try {
+            const promptText = typeof asset.metadata?.prompt === "string" ? asset.metadata.prompt : undefined;
+            const modelName = typeof asset.metadata?.model === "string" ? asset.metadata.model : undefined;
+            await syncImageToTeamLibrary(token, {
+                imageSource: asset.data.dataUrl || asset.coverUrl,
+                title: asset.title,
+                bucket: "selected",
+                sourceType: "upload",
+                tags: asset.tags || [],
+                prompt: promptText,
+                modelName,
+            });
+            message.success(`「${asset.title}」已同步到局域网团队图片库`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "同步到团队图片库失败");
+        } finally {
+            setSyncingId(null);
+        }
+    };
+
+    const syncAllImagesToTeam = async () => {
+        if (!token || !canUploadTeam) {
+            message.warning("当前账号未登录或没有上传团队图片库的权限");
+            return;
+        }
+        const imageAssets = validAssets.filter((a) => a.kind === "image");
+        if (!imageAssets.length) {
+            message.info("当前没有可同步的图片素材");
+            return;
+        }
+        setSyncingAll(true);
+        let ok = 0;
+        let fail = 0;
+        try {
+            for (const asset of imageAssets) {
+                if (asset.kind !== "image") continue;
+                try {
+                    const promptText = typeof asset.metadata?.prompt === "string" ? asset.metadata.prompt : undefined;
+                    const modelName = typeof asset.metadata?.model === "string" ? asset.metadata.model : undefined;
+                    await syncImageToTeamLibrary(token, {
+                        imageSource: asset.data.dataUrl || asset.coverUrl,
+                        title: asset.title,
+                        bucket: "selected",
+                        sourceType: "upload",
+                        tags: asset.tags || [],
+                        prompt: promptText,
+                        modelName,
+                    });
+                    ok++;
+                } catch {
+                    fail++;
+                }
+            }
+            if (fail === 0) message.success(`已将 ${ok} 张图片同步到局域网团队图片库（重复图片已自动去重）`);
+            else message.warning(`同步完成：成功 ${ok} 张，失败 ${fail} 张`);
+        } finally {
+            setSyncingAll(false);
+        }
+    };
+
     const confirmDelete = () => {
         if (!deletingAsset) return;
         removeAsset(deletingAsset.id);
@@ -165,7 +240,25 @@ export default function AssetsPage() {
                                     ))}
                                 </div>
                             </div>
-                            <div className="flex flex-wrap gap-4">
+                            <div className="flex flex-wrap items-center gap-4">
+                                <Link
+                                    href="/asset-library"
+                                    className="inline-flex items-center gap-1 text-sm font-medium text-stone-900 underline-offset-4 hover:underline dark:text-stone-100"
+                                >
+                                    <FolderOpen className="size-3.5" />
+                                    团队图片库
+                                </Link>
+                                {canUploadTeam ? (
+                                    <button
+                                        type="button"
+                                        disabled={syncingAll}
+                                        className="inline-flex cursor-pointer items-center gap-1 text-sm font-medium text-stone-700 underline-offset-4 hover:underline disabled:opacity-50 dark:text-stone-300"
+                                        onClick={() => void syncAllImagesToTeam()}
+                                    >
+                                        <CloudUpload className="size-3.5" />
+                                        {syncingAll ? "同步中..." : "全部同步到团队库"}
+                                    </button>
+                                ) : null}
                                 <button
                                     type="button"
                                     className="cursor-pointer text-sm font-medium text-stone-700 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:underline dark:text-stone-300"
@@ -227,7 +320,18 @@ export default function AssetsPage() {
                 <div className="mx-auto flex max-w-7xl flex-col gap-5">
                     <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                         {visibleAssets.map((asset) => (
-                            <AssetCard key={asset.id} asset={asset} onOpen={() => setPreviewAsset(asset)} onEdit={() => openEdit(asset)} onCopy={copyAssetText} onDownload={downloadAsset} onDelete={() => setDeletingAsset(asset)} />
+                            <AssetCard
+                                key={asset.id}
+                                asset={asset}
+                                canSyncTeam={canUploadTeam}
+                                syncing={syncingId === asset.id}
+                                onOpen={() => setPreviewAsset(asset)}
+                                onEdit={() => openEdit(asset)}
+                                onCopy={copyAssetText}
+                                onDownload={downloadAsset}
+                                onSyncTeam={() => void syncSingleToTeam(asset)}
+                                onDelete={() => setDeletingAsset(asset)}
+                            />
                         ))}
                     </div>
 
@@ -251,7 +355,15 @@ export default function AssetsPage() {
 
             <AssetFormModal open={isAssetOpen} asset={editingAsset} onClose={() => setIsAssetOpen(false)} />
 
-            <AssetDrawer asset={previewAsset} onClose={() => setPreviewAsset(null)} onCopy={copyAssetText} onDownload={downloadAsset} />
+            <AssetDrawer
+                asset={previewAsset}
+                canSyncTeam={canUploadTeam}
+                syncing={Boolean(previewAsset && syncingId === previewAsset.id)}
+                onClose={() => setPreviewAsset(null)}
+                onCopy={copyAssetText}
+                onDownload={downloadAsset}
+                onSyncTeam={(asset) => void syncSingleToTeam(asset)}
+            />
 
             <input ref={assetInputRef} type="file" accept="application/zip,.zip" className="hidden" onChange={(event) => void importAssetZip(event.target.files?.[0])} />
 
@@ -262,7 +374,27 @@ export default function AssetsPage() {
     );
 }
 
-function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { asset: Asset; onOpen: () => void; onEdit: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void; onDelete: () => void }) {
+function AssetCard({
+    asset,
+    canSyncTeam,
+    syncing,
+    onOpen,
+    onEdit,
+    onCopy,
+    onDownload,
+    onSyncTeam,
+    onDelete,
+}: {
+    asset: Asset;
+    canSyncTeam: boolean;
+    syncing: boolean;
+    onOpen: () => void;
+    onEdit: () => void;
+    onCopy: (asset: Asset) => void;
+    onDownload: (asset: Asset) => void;
+    onSyncTeam: () => void;
+    onDelete: () => void;
+}) {
     const cover = asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "");
     const summary = assetSummary(asset);
     return (
@@ -306,13 +438,18 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { as
                     </div>
                 </div>
             </button>
-            <div className="flex items-center gap-2 px-4 pb-4">
+            <div className="flex flex-wrap items-center gap-2 px-4 pb-4">
                 <Button size="small" onClick={onOpen}>
                     查看
                 </Button>
                 <Button size="small" icon={<PencilLine className="size-3.5" />} onClick={onEdit}>
                     编辑
                 </Button>
+                {asset.kind === "image" && canSyncTeam ? (
+                    <Button size="small" loading={syncing} icon={<CloudUpload className="size-3.5" />} onClick={onSyncTeam}>
+                        进团队库
+                    </Button>
+                ) : null}
                 {asset.kind === "text" ? (
                     <Button size="small" icon={<Copy className="size-3.5" />} onClick={() => void onCopy(asset)}>
                         复制
@@ -331,7 +468,23 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { as
     );
 }
 
-function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | null; onClose: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void }) {
+function AssetDrawer({
+    asset,
+    canSyncTeam,
+    syncing,
+    onClose,
+    onCopy,
+    onDownload,
+    onSyncTeam,
+}: {
+    asset: Asset | null;
+    canSyncTeam: boolean;
+    syncing: boolean;
+    onClose: () => void;
+    onCopy: (asset: Asset) => void;
+    onDownload: (asset: Asset) => void;
+    onSyncTeam: (asset: Asset) => void;
+}) {
     const cover = asset ? asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "") : "";
     return (
         <Drawer title="素材详情" open={Boolean(asset)} size="large" onClose={onClose}>
@@ -375,14 +528,19 @@ function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | nu
                             <Typography.Paragraph className="mt-1">{asset.category}</Typography.Paragraph>
                         </div>
                     ) : null}
-                    <Space>
+                    <Space wrap>
+                        {asset.kind === "image" && canSyncTeam ? (
+                            <Button type="primary" loading={syncing} icon={<CloudUpload className="size-4" />} onClick={() => onSyncTeam(asset)}>
+                                同步到团队图片库
+                            </Button>
+                        ) : null}
                         {asset.kind === "text" ? (
                             <Button type="primary" icon={<Copy className="size-4" />} onClick={() => onCopy(asset)}>
                                 复制文本
                             </Button>
                         ) : null}
                         {asset.kind === "image" || asset.kind === "video" || asset.kind === "audio" ? (
-                            <Button type="primary" icon={<Download className="size-4" />} onClick={() => onDownload(asset)}>
+                            <Button icon={<Download className="size-4" />} onClick={() => onDownload(asset)}>
                                 {asset.kind === "video" ? "下载视频" : asset.kind === "audio" ? "下载音频" : "下载图片"}
                             </Button>
                         ) : null}

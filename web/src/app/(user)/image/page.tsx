@@ -55,6 +55,7 @@ import { deleteImageGenerationLogs, fetchImageGenerationLogs, saveImageGeneratio
 import { deleteImagePreviews, deleteStoredImages, deleteUnusedImagePreviews, ensureImagePreview, getImagePreviewRevision, imageToDataUrl, previewUrlFor, resolveImageUrl, subscribeImagePreviews, uploadImage, uploadRemoteImageToServer } from "@/services/image-storage";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useUserStore } from "@/stores/use-user-store";
+import { syncImageToTeamLibrary } from "@/services/api/team-assets";
 import type { ReferenceImage } from "@/types/image";
 
 type GeneratedImage = {
@@ -670,15 +671,35 @@ export default function ImagePage() {
                   mimeType: image.mimeType || "image/png",
               }
             : await uploadImage(await imageToDataUrl(image));
+        const title = `生成结果 ${index + 1}`;
         addAsset({
             kind: "image",
-            title: `生成结果 ${index + 1}`,
+            title,
             coverUrl: stored.url,
             tags: [],
             source: "生图工作台",
             data: { dataUrl: stored.url, storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType },
-            metadata: { source: "image-page", prompt },
+            metadata: { source: "image-page", prompt, model },
         });
+        const authState = useUserStore.getState();
+        const canUploadTeam = Boolean(authState.token) && (authState.user?.role === "admin" || authState.user?.permissions?.canUploadTeamAsset !== false);
+        if (canUploadTeam) {
+            try {
+                const rawDataUrl = await imageToDataUrl(image);
+                await syncImageToTeamLibrary(authState.token, {
+                    imageSource: rawDataUrl || stored.url,
+                    title,
+                    bucket: "selected",
+                    sourceType: "canvas_gen",
+                    prompt,
+                    modelName: model,
+                });
+                message.success("已加入我的素材并同步到团队图片库");
+                return;
+            } catch {
+                // 团队库写入失败不影响本地素材保存
+            }
+        }
         message.success("已加入我的素材");
     };
 
@@ -1402,7 +1423,7 @@ export default function ImagePage() {
                 }}
             />
             <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} />
-            <AssetPickerModal open={assetPickerOpen} defaultTab="my-assets" onInsert={(payload) => void insertPickedAsset(payload)} onClose={() => setAssetPickerOpen(false)} />
+            <AssetPickerModal open={assetPickerOpen} defaultTab="team-assets" onInsert={(payload) => void insertPickedAsset(payload)} onClose={() => setAssetPickerOpen(false)} />
             {maskEditTarget ? (
                 <CanvasNodeMaskEditDialog
                     dataUrl={maskEditTarget.image.dataUrl}

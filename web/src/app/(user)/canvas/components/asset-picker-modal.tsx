@@ -1,13 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { App, Button, Empty, Input, Modal, Pagination, Spin, Tabs, Tag } from "antd";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { App, Button, Empty, Input, Modal, Pagination, Select, Spin, Tabs, Tag } from "antd";
 import { ImagePlus, Plus, Search, Upload } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
+import { useUserStore } from "@/stores/use-user-store";
 import { fetchAssetLibrary, type AssetLibraryItem } from "@/services/api/assets";
+import { fetchTeamAssets, TEAM_ASSET_BUCKET_OPTIONS, uploadTeamAssetFile, type TeamAsset, type TeamAssetBucket } from "@/services/api/team-assets";
 import { uploadAnonymousTemporaryFile } from "@/services/anonymous-storage";
 import { uploadAssetMediaFile } from "@/services/file-storage";
 import { uploadImage } from "@/services/image-storage";
@@ -15,7 +17,7 @@ import type { InsertAssetPayload } from "../types";
 
 export type { InsertAssetPayload } from "../types";
 
-export type AssetPickerTab = "my-assets" | "library";
+export type AssetPickerTab = "team-assets" | "my-assets" | "library";
 
 type Props = {
     open: boolean;
@@ -24,24 +26,186 @@ type Props = {
     onClose: () => void;
 };
 
-export function AssetPickerModal({ open, defaultTab = "my-assets", onInsert, onClose }: Props) {
-    const [activeTab, setActiveTab] = useState<AssetPickerTab>(defaultTab);
+export function AssetPickerModal({ open, defaultTab, onInsert, onClose }: Props) {
+    const token = useUserStore((state) => state.token);
+    const resolvedDefault: AssetPickerTab = defaultTab || (token ? "team-assets" : "my-assets");
+    const [activeTab, setActiveTab] = useState<AssetPickerTab>(resolvedDefault);
 
     useEffect(() => {
-        if (open) setActiveTab(defaultTab);
-    }, [open, defaultTab]);
+        if (open) setActiveTab(defaultTab || (token ? "team-assets" : "my-assets"));
+    }, [open, defaultTab, token]);
 
     return (
-        <Modal title="选择素材" open={open} onCancel={onClose} footer={null} width={860} destroyOnHidden styles={{ body: { padding: "0 24px 24px", minHeight: 480 } }}>
+        <Modal title="选择素材" open={open} onCancel={onClose} footer={null} width={880} destroyOnHidden styles={{ body: { padding: "0 24px 24px", minHeight: 480 } }}>
             <Tabs
                 activeKey={activeTab}
                 onChange={(key) => setActiveTab(key as AssetPickerTab)}
                 items={[
+                    { key: "team-assets", label: "团队图片库", children: <TeamAssetsPickerTab onInsert={onInsert} /> },
                     { key: "my-assets", label: "我的素材", children: <MyAssetsTab onInsert={onInsert} /> },
-                    { key: "library", label: "素材库", children: <LibraryTab onInsert={onInsert} /> },
+                    { key: "library", label: "公共素材库", children: <LibraryTab onInsert={onInsert} /> },
                 ]}
             />
         </Modal>
+    );
+}
+
+function TeamAssetsPickerTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => void }) {
+    const { message } = App.useApp();
+    const queryClient = useQueryClient();
+    const token = useUserStore((state) => state.token);
+    const user = useUserStore((state) => state.user);
+    const canUpload = user?.role === "admin" || user?.permissions?.canUploadTeamAsset !== false;
+    const [keyword, setKeyword] = useState("");
+    const [bucket, setBucket] = useState("");
+    const [selectedTags, setSelectedTags] = useState<string[]>([]);
+    const [page, setPage] = useState(1);
+    const [uploading, setUploading] = useState(false);
+    const [uploadBucket, setUploadBucket] = useState<TeamAssetBucket>("lighting_sets");
+    const fileInputRef = useRef<HTMLInputElement>(null);
+
+    const query = useQuery({
+        queryKey: ["asset-picker-team-assets", token, keyword, bucket, selectedTags, page],
+        queryFn: () => fetchTeamAssets(token, { keyword, bucket, tag: selectedTags, includeRaw: true, page, pageSize: PAGE_SIZE }),
+        enabled: Boolean(token),
+        retry: false,
+    });
+
+    const items = query.data?.items || [];
+    const total = query.data?.total || 0;
+    const topTags = (query.data?.topTags || []).map((t) => t.name);
+
+    const handleInsert = (asset: TeamAsset) => {
+        onInsert({
+            kind: "image",
+            dataUrl: asset.fileUrl,
+            title: asset.title || "团队图片",
+            prompt: asset.prompt || undefined,
+            assetId: asset.id,
+            width: asset.width || undefined,
+            height: asset.height || undefined,
+            bytes: asset.sizeBytes || undefined,
+            mimeType: asset.mimeType || "image/png",
+            source: "library",
+        });
+    };
+
+    const handleUploadFiles = async (files: FileList | null) => {
+        if (!files?.length || !token) return;
+        setUploading(true);
+        let okCount = 0;
+        try {
+            for (const file of Array.from(files)) {
+                const fd = new FormData();
+                fd.append("file", file);
+                fd.append("bucket", uploadBucket);
+                fd.append("title", file.name.replace(/\.[^.]+$/, ""));
+                await uploadTeamAssetFile(token, fd);
+                okCount++;
+            }
+            if (okCount > 0) {
+                message.success(`已上传 ${okCount} 张图片到团队图片库`);
+                await queryClient.invalidateQueries({ queryKey: ["asset-picker-team-assets"] });
+                await queryClient.invalidateQueries({ queryKey: ["canvas-side-team-assets"] });
+            }
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "上传团队图片失败");
+        } finally {
+            setUploading(false);
+            if (fileInputRef.current) fileInputRef.current.value = "";
+        }
+    };
+
+    if (!token) {
+        return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请先登录后使用局域网团队图片库" className="py-16" />;
+    }
+
+    return (
+        <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-3">
+                <Input
+                    className="w-60"
+                    size="small"
+                    prefix={<Search className="size-3.5 text-stone-400" />}
+                    placeholder="搜索标题、标签、提示词"
+                    value={keyword}
+                    allowClear
+                    onChange={(e) => {
+                        setPage(1);
+                        setKeyword(e.target.value);
+                    }}
+                />
+                <Select
+                    size="small"
+                    className="w-44"
+                    value={bucket}
+                    onChange={(v) => {
+                        setPage(1);
+                        setBucket(v);
+                    }}
+                    options={[{ label: "全部分类桶", value: "" }, ...TEAM_ASSET_BUCKET_OPTIONS.map((opt) => ({ label: opt.label.split(" (")[0], value: opt.value }))]}
+                />
+                {canUpload ? (
+                    <div className="ml-auto flex items-center gap-2">
+                        <Select
+                            size="small"
+                            className="w-32"
+                            value={uploadBucket}
+                            onChange={(v) => setUploadBucket(v)}
+                            options={TEAM_ASSET_BUCKET_OPTIONS.map((opt) => ({ label: opt.label.split(" (")[0], value: opt.value }))}
+                        />
+                        <Button size="small" type="primary" loading={uploading} icon={<Upload className="size-3.5" />} onClick={() => fileInputRef.current?.click()}>
+                            上传到团队库
+                        </Button>
+                        <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => void handleUploadFiles(e.target.files)} />
+                    </div>
+                ) : null}
+            </div>
+
+            {topTags.length ? (
+                <div className="grid gap-2 sm:grid-cols-[56px_minmax(0,1fr)] sm:items-center">
+                    <div className="text-xs font-medium text-stone-500 dark:text-stone-400">标签</div>
+                    <div className="thin-scrollbar flex max-h-[88px] flex-wrap gap-2 overflow-y-auto pr-1">
+                        <Tag.CheckableTag checked={selectedTags.length === 0} className={cn("prompt-filter-tag", selectedTags.length === 0 && "is-active")} onChange={() => { setPage(1); setSelectedTags([]); }}>
+                            全部
+                        </Tag.CheckableTag>
+                        {topTags.map((tag) => (
+                            <Tag.CheckableTag
+                                key={tag}
+                                checked={selectedTags.includes(tag)}
+                                className={cn("prompt-filter-tag", selectedTags.includes(tag) && "is-active")}
+                                onChange={() => {
+                                    setPage(1);
+                                    setSelectedTags(selectedTags.includes(tag) ? selectedTags.filter((v) => v !== tag) : [...selectedTags, tag]);
+                                }}
+                            >
+                                {tag}
+                            </Tag.CheckableTag>
+                        ))}
+                    </div>
+                </div>
+            ) : null}
+
+            {query.isLoading ? (
+                <div className="flex justify-center py-16">
+                    <Spin />
+                </div>
+            ) : items.length ? (
+                <div className="grid grid-cols-4 gap-3">
+                    {items.map((asset) => (
+                        <PickerCard key={asset.id} title={asset.title || "团队图片"} kind="image" cover={asset.thumbUrl || asset.fileUrl} onClick={() => handleInsert(asset)} />
+                    ))}
+                </div>
+            ) : (
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="团队图片库暂无匹配图片" className="py-12" />
+            )}
+
+            {total > PAGE_SIZE && (
+                <div className="flex justify-center">
+                    <Pagination size="small" current={page} pageSize={PAGE_SIZE} total={total} onChange={setPage} showSizeChanger={false} />
+                </div>
+            )}
+        </div>
     );
 }
 

@@ -1307,8 +1307,8 @@ export function CreativeWorkflowWorkspace({
                     </div>
                 ) : null}
             </Modal>
-            <AssetPickerModal open={agentAssetPickerOpen} defaultTab="my-assets" onInsert={insertAgentAsset} onClose={() => setAgentAssetPickerOpen(false)} />
-            <AssetPickerModal open={workflowAssetPickerOpen} defaultTab="my-assets" onInsert={insertWorkflowAsset} onClose={() => setWorkflowAssetPickerOpen(false)} />
+            <AssetPickerModal open={agentAssetPickerOpen} defaultTab="team-assets" onInsert={insertAgentAsset} onClose={() => setAgentAssetPickerOpen(false)} />
+            <AssetPickerModal open={workflowAssetPickerOpen} defaultTab="team-assets" onInsert={insertWorkflowAsset} onClose={() => setWorkflowAssetPickerOpen(false)} />
         </main>
     );
 }

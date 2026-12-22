@@ -225,3 +225,59 @@ export async function previewEagleLibrary(token: string, libraryPath: string) {
 export async function importEagleLibrary(token: string, req: EagleImportRequest) {
     return apiPost<EagleImportResult>("/api/v1/team-assets/eagle/import", req, token);
 }
+
+export async function syncImageToTeamLibrary(
+    token: string,
+    input: {
+        imageSource: string;
+        title?: string;
+        bucket?: TeamAssetBucket;
+        projectName?: string;
+        sourceType?: "upload" | "canvas_gen";
+        tags?: string[];
+        qcStatus?: TeamAssetQCStatus;
+        featured?: boolean;
+        annotation?: string;
+        prompt?: string;
+        modelName?: string;
+        filename?: string;
+    },
+): Promise<TeamAsset> {
+    const src = (input.imageSource || "").trim();
+    if (!src) throw new Error("缺少图片地址");
+    if (src.startsWith("data:")) {
+        return uploadTeamAssetJSON(token, {
+            bucket: input.bucket || "selected",
+            projectName: input.projectName,
+            title: input.title,
+            sourceType: input.sourceType || "upload",
+            filename: input.filename,
+            dataUrl: src,
+            tags: input.tags,
+            qcStatus: input.qcStatus,
+            featured: input.featured,
+            annotation: input.annotation,
+            prompt: input.prompt,
+            modelName: input.modelName,
+        });
+    }
+    const resp = await fetch(src);
+    if (!resp.ok) throw new Error(`读取图片失败 (${resp.status})`);
+    const blob = await resp.blob();
+    const mime = blob.type || "image/png";
+    const ext = mime.includes("jpeg") || mime.includes("jpg") ? "jpg" : mime.includes("webp") ? "webp" : "png";
+    const file = new File([blob], input.filename || `${(input.title || "asset").replace(/[\\/:*?"<>|]/g, "_")}.${ext}`, { type: mime });
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("bucket", input.bucket || "selected");
+    if (input.projectName) formData.append("projectName", input.projectName);
+    if (input.title) formData.append("title", input.title);
+    formData.append("sourceType", input.sourceType || "upload");
+    if (input.tags?.length) formData.append("tags", input.tags.join(","));
+    if (input.qcStatus) formData.append("qcStatus", input.qcStatus);
+    if (input.featured) formData.append("featured", "true");
+    if (input.annotation) formData.append("annotation", input.annotation);
+    if (input.prompt) formData.append("prompt", input.prompt);
+    if (input.modelName) formData.append("modelName", input.modelName);
+    return uploadTeamAssetFile(token, formData);
+}

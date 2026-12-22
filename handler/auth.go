@@ -13,6 +13,12 @@ import (
 type loginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+	Remember bool   `json:"remember"`
+}
+
+type changePasswordRequest struct {
+	OldPassword string `json:"oldPassword"`
+	NewPassword string `json:"newPassword"`
 }
 
 type registerRequest struct {
@@ -54,7 +60,26 @@ func Register(w http.ResponseWriter, r *http.Request) {
 func Login(w http.ResponseWriter, r *http.Request) {
 	var request loginRequest
 	_ = json.NewDecoder(r.Body).Decode(&request)
-	session, err := service.Login(request.Username, request.Password)
+	session, err := service.Login(request.Username, request.Password, request.Remember)
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, session)
+}
+
+func ChangePassword(w http.ResponseWriter, r *http.Request) {
+	user, ok := service.UserFromContext(r.Context())
+	if !ok || strings.TrimSpace(user.ID) == "" {
+		FailWithStatus(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	var request changePasswordRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		Fail(w, "密码参数格式不正确")
+		return
+	}
+	session, err := service.ChangePassword(user.ID, request.OldPassword, request.NewPassword)
 	if err != nil {
 		FailError(w, err)
 		return

@@ -1,8 +1,8 @@
 "use client";
 
-import type { CSSProperties, RefObject } from "react";
-import { Avatar, Dropdown, Tooltip } from "antd";
-import { Keyboard, LogOut, Settings2, Shield } from "lucide-react";
+import { useState, type CSSProperties, type RefObject } from "react";
+import { App, Avatar, Dropdown, Form, Input, Modal, Tooltip } from "antd";
+import { KeyRound, Keyboard, LogOut, Settings2, Shield } from "lucide-react";
 import type { ItemType } from "antd/es/menu/interface";
 import Link from "next/link";
 
@@ -27,11 +27,36 @@ type UserStatusActionsProps = {
 };
 
 export function UserStatusActions({ showConfig = true, variant = "default", onOpenShortcuts, accountOpen, onAccountOpenChange, accountRef, getPopupContainer }: UserStatusActionsProps) {
+    const { message } = App.useApp();
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
     const user = useUserStore((state) => state.user);
     const logout = useUserStore((state) => state.clearSession);
+    const changePassword = useUserStore((state) => state.changePassword);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+    const [savingPassword, setSavingPassword] = useState(false);
+    const [passwordForm] = Form.useForm<{ oldPassword: string; newPassword: string; confirmPassword: string }>();
+
+    const handleChangePassword = async () => {
+        try {
+            const values = await passwordForm.validateFields();
+            if (values.newPassword !== values.confirmPassword) {
+                message.error("两次输入的新密码不一致");
+                return;
+            }
+            setSavingPassword(true);
+            await changePassword({ oldPassword: values.oldPassword, newPassword: values.newPassword });
+            message.success("密码修改成功");
+            passwordForm.resetFields();
+            setPasswordModalOpen(false);
+        } catch (error) {
+            if (error && typeof error === "object" && "errorFields" in error) return;
+            message.error(error instanceof Error ? error.message : "修改密码失败");
+        } finally {
+            setSavingPassword(false);
+        }
+    };
     const canvasTheme = canvasThemes[theme];
     const userName = user?.displayName || user?.username || "";
     const credits = user?.credits ?? 0;
@@ -46,6 +71,7 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const menuItems: ItemType[] = [
         { key: "user", disabled: true, label: <span className="font-medium text-current">{userName}</span> },
         ...(user?.role === "admin" ? [{ key: "admin", icon: <Shield className="size-4" />, label: <Link href="/admin">管理后台</Link> }] : []),
+        ...(user ? [{ key: "change-password", icon: <KeyRound className="size-4" />, label: "修改密码", onClick: () => setPasswordModalOpen(true) }] : []),
         ...(onOpenShortcuts ? [{ key: "shortcuts", icon: <Keyboard className="size-4" />, label: "快捷键", onClick: onOpenShortcuts }] : []),
         { type: "divider" },
         { key: "logout", icon: <LogOut className="size-4" />, label: "退出登录", onClick: logout },
@@ -96,6 +122,44 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
                     </Dropdown>
                 </div>
             ) : null}
+            <Modal
+                title="修改密码"
+                open={passwordModalOpen}
+                onCancel={() => {
+                    passwordForm.resetFields();
+                    setPasswordModalOpen(false);
+                }}
+                onOk={() => void handleChangePassword()}
+                confirmLoading={savingPassword}
+                okText="确认修改"
+                cancelText="取消"
+                destroyOnHidden
+            >
+                <Form form={passwordForm} layout="vertical" requiredMark={false} className="mt-3">
+                    <Form.Item name="oldPassword" label="当前密码" rules={[{ required: true, message: "请输入当前密码" }]}>
+                        <Input.Password autoComplete="current-password" placeholder="请输入当前使用的密码" />
+                    </Form.Item>
+                    <Form.Item name="newPassword" label="新密码" rules={[{ required: true, message: "请输入新密码" }, { min: 6, message: "新密码至少 6 位" }]}>
+                        <Input.Password autoComplete="new-password" placeholder="至少 6 位字符" />
+                    </Form.Item>
+                    <Form.Item
+                        name="confirmPassword"
+                        label="确认新密码"
+                        dependencies={["newPassword"]}
+                        rules={[
+                            { required: true, message: "请再次输入新密码" },
+                            ({ getFieldValue }) => ({
+                                validator(_, value) {
+                                    if (!value || getFieldValue("newPassword") === value) return Promise.resolve();
+                                    return Promise.reject(new Error("两次输入的新密码不一致"));
+                                },
+                            }),
+                        ]}
+                    >
+                        <Input.Password autoComplete="new-password" placeholder="请再次输入新密码" />
+                    </Form.Item>
+                </Form>
+            </Modal>
         </div>
     );
 }

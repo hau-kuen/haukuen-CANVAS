@@ -1,11 +1,11 @@
 "use client";
 
 import { LockOutlined, UserOutlined } from "@ant-design/icons";
-import { App, Button, Form, Input, Segmented, Space } from "antd";
+import { App, Button, Checkbox, Form, Input, Segmented, Space } from "antd";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 
-import { fetchCurrentUser } from "@/services/api/auth";
+import { AUTH_REMEMBER_PREF_KEY, fetchCurrentUser } from "@/services/api/auth";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -13,7 +13,36 @@ type LoginFormValues = {
     username: string;
     password: string;
     confirmPassword?: string;
+    remember?: boolean;
 };
+
+function readRememberPref(): { username: string; remember: boolean } {
+    if (typeof window === "undefined") return { username: "", remember: true };
+    try {
+        const raw = window.localStorage.getItem(AUTH_REMEMBER_PREF_KEY);
+        if (!raw) return { username: "", remember: true };
+        const parsed = JSON.parse(raw) as { username?: string; remember?: boolean };
+        return {
+            username: typeof parsed.username === "string" ? parsed.username : "",
+            remember: parsed.remember !== false,
+        };
+    } catch {
+        return { username: "", remember: true };
+    }
+}
+
+function saveRememberPref(username: string, remember: boolean) {
+    if (typeof window === "undefined") return;
+    try {
+        if (remember) {
+            window.localStorage.setItem(AUTH_REMEMBER_PREF_KEY, JSON.stringify({ username: username.trim(), remember: true }));
+        } else {
+            window.localStorage.setItem(AUTH_REMEMBER_PREF_KEY, JSON.stringify({ username: "", remember: false }));
+        }
+    } catch {
+        // ignore storage errors
+    }
+}
 
 // 仅放行站内相对路径，拦截开放重定向。浏览器会忽略 URL 中的 Tab/换行/回车，并把
 // //host 或 /\host 解析为协议相对的跨站地址，因此先剥离控制字符，再拒绝 // 与 /\ 前缀。
@@ -37,6 +66,9 @@ function LoginContent() {
     const { message } = App.useApp();
     const router = useRouter();
     const searchParams = useSearchParams();
+    const [form] = Form.useForm<LoginFormValues>();
+    const currentUser = useUserStore((state) => state.user);
+    const isReady = useUserStore((state) => state.isReady);
     const login = useUserStore((state) => state.login);
     const register = useUserStore((state) => state.register);
     const setSession = useUserStore((state) => state.setSession);
@@ -46,6 +78,20 @@ function LoginContent() {
     const requireLogin = useConfigStore((state) => state.publicSettings?.auth?.requireLogin === true);
     const [mode, setMode] = useState<"login" | "register">("login");
     const redirect = safeRedirect(searchParams.get("redirect"));
+
+    useEffect(() => {
+        const pref = readRememberPref();
+        form.setFieldsValue({
+            username: pref.username || undefined,
+            remember: pref.remember,
+        });
+    }, [form]);
+
+    useEffect(() => {
+        if (!isReady || !currentUser) return;
+        const target = currentUser.role !== "admin" && redirect.startsWith("/admin") ? "/" : redirect;
+        router.replace(target);
+    }, [currentUser, isReady, redirect, router]);
 
     useEffect(() => {
         const token = searchParams.get("token");
@@ -74,8 +120,10 @@ function LoginContent() {
                 message.error("两次输入的密码不一致");
                 return;
             }
+            const remember = values.remember !== false;
             const action = mode === "register" ? register : login;
-            const user = await action({ username: values.username, password: values.password });
+            const user = await action({ username: values.username, password: values.password, remember });
+            saveRememberPref(values.username, remember);
             message.success(mode === "register" ? "注册成功" : "登录成功");
             const target = user.role !== "admin" && redirect.startsWith("/admin") ? "/" : redirect;
             router.replace(target);
@@ -107,7 +155,7 @@ function LoginContent() {
                     </p>
                 </div>
 
-                <Form<LoginFormValues> layout="vertical" size="large" requiredMark={false} onFinish={submit}>
+                <Form<LoginFormValues> form={form} layout="vertical" size="large" requiredMark={false} initialValues={{ remember: true }} onFinish={submit}>
                     <Form.Item>
                         <Segmented
                             block
@@ -126,7 +174,11 @@ function LoginContent() {
                         <Form.Item name="confirmPassword" label={<span className="font-medium text-stone-800 dark:text-stone-200">确认密码</span>} rules={[{ required: true, message: "请再次输入密码" }]}>
                             <Input.Password prefix={<LockOutlined />} autoComplete="new-password" />
                         </Form.Item>
-                    ) : null}
+                    ) : (
+                        <Form.Item name="remember" valuePropName="checked" className="mb-4">
+                            <Checkbox>记住登录状态（30 天内自动登录）</Checkbox>
+                        </Form.Item>
+                    )}
                     <Space orientation="vertical" size={12} style={{ width: "100%" }}>
                         <Button block type="primary" htmlType="submit" loading={isLoading}>
                             {mode === "register" ? "注册" : "登录"}

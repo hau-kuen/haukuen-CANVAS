@@ -1,6 +1,7 @@
 import { apiGet, apiPost } from "@/services/api/request";
 
 export const AUTH_TOKEN_KEY = "infinite-canvas-auth-token-v1";
+export const AUTH_REMEMBER_PREF_KEY = "infinite-canvas-auth-remember-pref-v1";
 
 export type UserRole = "guest" | "user" | "admin";
 
@@ -48,6 +49,12 @@ export type AuthSession = {
 export type AuthPayload = {
     username: string;
     password: string;
+    remember?: boolean;
+};
+
+export type ChangePasswordPayload = {
+    oldPassword: string;
+    newPassword: string;
 };
 
 export async function login(payload: AuthPayload) {
@@ -64,4 +71,8 @@ export async function register(payload: AuthPayload) {
 
 export async function fetchCurrentUser(token?: string) {
     return apiGet<AuthUser>("/api/auth/me", undefined, token);
+}
+
+export async function changeMyPassword(payload: ChangePasswordPayload, token: string) {
+    return apiPost<AuthSession>("/api/auth/password", payload, token);
 }

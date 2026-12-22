@@ -103,7 +103,7 @@ func Register(username string, password string) (model.AuthSession, error) {
 	return newSession(user)
 }
 
-func Login(username string, password string) (model.AuthSession, error) {
+func Login(username string, password string, remember ...bool) (model.AuthSession, error) {
 	user, ok, err := repository.GetUserByUsername(strings.TrimSpace(username))
 	if err != nil {
 		return model.AuthSession{}, err
@@ -116,6 +116,48 @@ func Login(username string, password string) (model.AuthSession, error) {
 	}
 	normalizeUserDefaults(&user)
 	user.LastLoginAt = now()
+	user.UpdatedAt = now()
+	user, err = repository.SaveUser(user)
+	if err != nil {
+		return model.AuthSession{}, err
+	}
+	if len(remember) > 0 && remember[0] {
+		return newSessionWithHours(user, rememberJWTExpireHours)
+	}
+	return newSession(user)
+}
+
+func ChangePassword(userID string, oldPassword string, newPassword string) (model.AuthSession, error) {
+	if strings.TrimSpace(userID) == "" {
+		return model.AuthSession{}, safeMessageError{message: "请先登录"}
+	}
+	if oldPassword == "" || newPassword == "" {
+		return model.AuthSession{}, safeMessageError{message: "当前密码和新密码不能为空"}
+	}
+	if len(newPassword) < 6 {
+		return model.AuthSession{}, safeMessageError{message: "新密码长度不能少于 6 位"}
+	}
+	if oldPassword == newPassword {
+		return model.AuthSession{}, safeMessageError{message: "新密码不能与当前密码相同"}
+	}
+	user, ok, err := repository.GetUserByID(userID)
+	if err != nil {
+		return model.AuthSession{}, err
+	}
+	if !ok {
+		return model.AuthSession{}, safeMessageError{message: "用户不存在"}
+	}
+	if user.Status == model.UserStatusBan {
+		return model.AuthSession{}, safeMessageError{message: "账号已被禁用"}
+	}
+	if bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(oldPassword)) != nil {
+		return model.AuthSession{}, safeMessageError{message: "当前密码不正确"}
+	}
+	hash, err := hashPassword(newPassword)
+	if err != nil {
+		return model.AuthSession{}, err
+	}
+	user.Password = hash
 	user.UpdatedAt = now()
 	user, err = repository.SaveUser(user)
 	if err != nil {
@@ -481,8 +523,14 @@ func AutoLogin() (model.AuthSession, error) {
 	return newSession(user)
 }
 
+const rememberJWTExpireHours = 720 // 30 天
+
 func newSession(user model.User) (model.AuthSession, error) {
-	token, err := newToken(user)
+	return newSessionWithHours(user, config.Cfg.JWTExpireHours)
+}
+
+func newSessionWithHours(user model.User, expireHours int) (model.AuthSession, error) {
+	token, err := newTokenWithHours(user, expireHours)
 	if err != nil {
 		return model.AuthSession{}, err
 	}
@@ -490,7 +538,10 @@ func newSession(user model.User) (model.AuthSession, error) {
 }
 
 func newToken(user model.User) (string, error) {
-	expireHours := config.Cfg.JWTExpireHours
+	return newTokenWithHours(user, config.Cfg.JWTExpireHours)
+}
+
+func newTokenWithHours(user model.User, expireHours int) (string, error) {
 	if expireHours <= 0 {
 		expireHours = 168
 	}

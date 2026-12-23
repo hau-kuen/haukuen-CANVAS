@@ -57,6 +57,12 @@ type updateBugReportRequest struct {
 	AdminReply *string `json:"adminReply"`
 }
 
+type triageBugReportRequest struct {
+	Instruction string `json:"instruction"`
+	Model       string `json:"model"`
+	ChannelID   string `json:"channelId"`
+}
+
 func MyBugReports(w http.ResponseWriter, r *http.Request) {
 	user, ok := service.UserFromContext(r.Context())
 	if !ok || user.ID == "" {
@@ -101,4 +107,22 @@ func AdminDeleteBugReport(w http.ResponseWriter, _ *http.Request, id string) {
 		return
 	}
 	OK(w, map[string]bool{"deleted": true})
+}
+
+func AdminTriageBugReport(w http.ResponseWriter, r *http.Request, id string) {
+	admin, _ := service.UserFromContext(r.Context())
+	var request triageBugReportRequest
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&request)
+	}
+	result, err := service.TriageBugReportWithAI(r.Context(), id, admin, service.BugReportAITriageInput{
+		Instruction: request.Instruction,
+		Model:       request.Model,
+		ChannelID:   request.ChannelID,
+	})
+	if err != nil {
+		FailError(w, err)
+		return
+	}
+	OK(w, result)
 }

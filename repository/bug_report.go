@@ -101,3 +101,22 @@ func ListRecentFailedAICallLogs(userID string, limit int) ([]model.AICallLog, er
 	}
 	return items, nil
 }
+
+func ListRecentUserAICallLogs(userID string, limit int) ([]model.AICallLog, error) {
+	if limit <= 0 {
+		limit = 15
+	}
+	db, err := DB()
+	if err != nil {
+		return nil, err
+	}
+	tx := db.Model(&model.AICallLog{})
+	if userID != "" {
+		tx = tx.Where("user_id = ?", userID)
+	}
+	var items []model.AICallLog
+	if err := tx.Order("created_at DESC").Limit(limit).Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
+}

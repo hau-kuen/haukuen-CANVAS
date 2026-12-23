@@ -1,9 +1,9 @@
 "use client";
 
-import { CopyOutlined, DeleteOutlined, MessageOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { CheckOutlined, CopyOutlined, DeleteOutlined, MessageOutlined, ReloadOutlined, RobotOutlined, SearchOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { App, Button, Card, Col, Collapse, Descriptions, Flex, Form, Input, Modal, Row, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { Alert, App, Button, Card, Col, Collapse, Descriptions, Flex, Form, Input, Modal, Row, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { useEffect, useState } from "react";
 
 import { useCopyText } from "@/hooks/use-copy-text";
@@ -14,10 +14,13 @@ import {
     bugStatusMeta,
     deleteAdminBugReport,
     fetchAdminBugReports,
+    triageAdminBugReport,
     updateAdminBugReport,
+    type BugReportAITriageResult,
     type BugReportRecord,
     type BugReportStatus,
 } from "@/services/api/bug-report";
+import { useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 const categoryOptions = [
@@ -30,11 +33,47 @@ const statusFilterOptions = [
     ...BUG_STATUS_OPTIONS.map((item) => ({ label: item.label, value: item.value })),
 ];
 
+const SEVERITY_META: Record<string, { label: string; color: string }> = {
+    critical: { label: "严重", color: "error" },
+    high: { label: "高优", color: "volcano" },
+    medium: { label: "中等", color: "warning" },
+    low: { label: "低优", color: "default" },
+};
+
+const CONFIDENCE_LABEL: Record<string, string> = {
+    high: "高置信度",
+    medium: "中置信度",
+    low: "低置信度",
+};
+
+function formatTriageReportText(ticket: BugReportRecord, triage: BugReportAITriageResult) {
+    const lines = [
+        `【AI 工单排查报告】${ticket.title}（${ticket.id}）`,
+        `- 归因：${triage.category} | 严重度：${SEVERITY_META[triage.severity]?.label || triage.severity} | ${CONFIDENCE_LABEL[triage.confidence] || triage.confidence}`,
+        `- 排查模型：${triage.model}（${triage.channelName}）`,
+        `- 根因结论：${triage.rootCause}`,
+    ];
+    if (triage.evidence.length) {
+        lines.push("", "关键证据：");
+        triage.evidence.forEach((item, index) => lines.push(`${index + 1}. ${item}`));
+    }
+    if (triage.devActions.length) {
+        lines.push("", "开发 / 运维建议：");
+        triage.devActions.forEach((item, index) => lines.push(`${index + 1}. ${item}`));
+    }
+    if (triage.suggestedReply) {
+        lines.push("", "建议回复：", triage.suggestedReply);
+    }
+    return lines.join("\n");
+}
+
 export default function AdminBugReportsPage() {
     const { message } = App.useApp();
     const copyText = useCopyText();
     const queryClient = useQueryClient();
     const token = useUserStore((state) => state.token);
+    const textModel = useConfigStore((state) => state.config.textModel);
+    const textChannelId = useConfigStore((state) => state.config.textChannelId);
     const [keyword, setKeyword] = useState("");
     const [keywordText, setKeywordText] = useState("");
     const [status, setStatus] = useState("");
@@ -43,6 +82,9 @@ export default function AdminBugReportsPage() {
     const [pageSize, setPageSize] = useState(20);
     const [activeTicket, setActiveTicket] = useState<BugReportRecord | null>(null);
     const [deletingTicket, setDeletingTicket] = useState<BugReportRecord | null>(null);
+    const [triageInstruction, setTriageInstruction] = useState("");
+    const [triageResult, setTriageResult] = useState<BugReportAITriageResult | null>(null);
+    const [triageError, setTriageError] = useState("");
     const [replyForm] = Form.useForm<{ status: BugReportStatus; adminReply: string }>();
 
     const listQuery = useQuery({
@@ -85,13 +127,44 @@ export default function AdminBugReportsPage() {
         },
     });
 
+    const triageMutation = useMutation({
+        mutationFn: (payload: { id: string; instruction: string }) =>
+            triageAdminBugReport(token, payload.id, {
+                instruction: payload.instruction.trim() || undefined,
+                model: textModel || undefined,
+                channelId: textChannelId || undefined,
+            }),
+        onSuccess: (result) => {
+            setTriageError("");
+            setTriageResult(result);
+            message.success(`AI 排查完成（已核查 ${result.checkedSignals.aiLogCount} 条 AI 日志、${result.checkedSignals.canvasTaskCount} 条画布任务）`);
+        },
+        onError: (error) => {
+            const msg = error instanceof Error ? error.message : "AI 排查失败";
+            setTriageError(msg);
+            message.error(msg);
+        },
+    });
+
     useEffect(() => {
+        setTriageResult(null);
+        setTriageError("");
+        setTriageInstruction("");
         if (!activeTicket) return;
         replyForm.setFieldsValue({
             status: (activeTicket.status as BugReportStatus) || "open",
             adminReply: activeTicket.adminReply || "",
         });
     }, [activeTicket, replyForm]);
+
+    const handleApplyTriageDraft = () => {
+        if (!triageResult) return;
+        replyForm.setFieldsValue({
+            status: triageResult.suggestedStatus || "in_progress",
+            adminReply: triageResult.suggestedReply || replyForm.getFieldValue("adminReply") || "",
+        });
+        message.success("已填入 AI 建议状态与回复草稿，确认后点击保存即可生效");
+    };
 
     const handleSaveReply = async () => {
         if (!activeTicket) return;
@@ -366,6 +439,111 @@ export default function AdminBugReportsPage() {
                                 ]}
                             />
                         ) : null}
+
+                        <Card
+                            size="small"
+                            title={
+                                <Space size={6}>
+                                    <RobotOutlined />
+                                    <span>AI Agent 自动排查与回复</span>
+                                </Space>
+                            }
+                            extra={
+                                <Button
+                                    size="small"
+                                    type="primary"
+                                    icon={<RobotOutlined />}
+                                    loading={triageMutation.isPending}
+                                    onClick={() => void triageMutation.mutateAsync({ id: activeTicket.id, instruction: triageInstruction })}
+                                >
+                                    {triageResult ? "重新排查" : "一键 AI 排查并生成回复"}
+                                </Button>
+                            }
+                        >
+                            <Flex vertical gap={10}>
+                                <Input
+                                    value={triageInstruction}
+                                    placeholder="可选：补充排查方向（例如：重点对比 grsai 文生图与图生图日志，或确认是否只需强刷升级）"
+                                    disabled={triageMutation.isPending}
+                                    allowClear
+                                    onChange={(e) => setTriageInstruction(e.target.value)}
+                                    onPressEnter={() => {
+                                        if (!triageMutation.isPending) {
+                                            void triageMutation.mutateAsync({ id: activeTicket.id, instruction: triageInstruction });
+                                        }
+                                    }}
+                                />
+
+                                {triageError ? <Alert type="error" showIcon message={triageError} /> : null}
+
+                                {triageResult ? (
+                                    <Flex vertical gap={10}>
+                                        <Space wrap size={[6, 6]}>
+                                            <Tag color="blue">{triageResult.category}</Tag>
+                                            <Tag color={SEVERITY_META[triageResult.severity]?.color || "default"}>
+                                                {SEVERITY_META[triageResult.severity]?.label || triageResult.severity}
+                                            </Tag>
+                                            <Tag>{CONFIDENCE_LABEL[triageResult.confidence] || triageResult.confidence}</Tag>
+                                            <Tag>建议状态：{bugStatusMeta(triageResult.suggestedStatus).label}</Tag>
+                                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                                {triageResult.model} · {triageResult.channelName} · 核查 AI 日志 {triageResult.checkedSignals.aiLogCount} 条（失败 {triageResult.checkedSignals.failedAiLogCount}）、画布任务 {triageResult.checkedSignals.canvasTaskCount} 条
+                                            </Typography.Text>
+                                        </Space>
+
+                                        <div style={{ padding: 10, borderRadius: 8, background: "rgba(127,127,127,0.08)" }}>
+                                            <Typography.Text strong>根因判断</Typography.Text>
+                                            <div style={{ marginTop: 4, whiteSpace: "pre-wrap", fontSize: 13 }}>{triageResult.rootCause}</div>
+                                        </div>
+
+                                        {triageResult.evidence.length > 0 ? (
+                                            <div>
+                                                <Typography.Text strong style={{ fontSize: 12 }}>关键证据</Typography.Text>
+                                                <ul style={{ margin: "4px 0 0", paddingLeft: 18, fontSize: 12 }}>
+                                                    {triageResult.evidence.map((item, idx) => (
+                                                        <li key={idx}>{item}</li>
+                                                    ))}
+                                                </ul>
+                                            </div>
+                                        ) : null}
+
+                                        {triageResult.devActions.length > 0 ? (
+                                            <div>
+                                                <Typography.Text strong style={{ fontSize: 12 }}>开发 / 运维建议</Typography.Text>
+                                                <ul style={{ margin: "4px 0 0", paddingLeft: 18, fontSize: 12 }}>
+                                                    {triageResult.devActions.map((item, idx) => (
+                                                        <li key={idx}>{item}</li>
+                                                    ))}
+                                                </ul>
+                                            </div>
+                                        ) : null}
+
+                                        {triageResult.suggestedReply ? (
+                                            <div style={{ padding: 10, borderRadius: 8, border: "1px dashed rgba(127,127,127,0.35)" }}>
+                                                <Typography.Text strong style={{ fontSize: 12 }}>建议回复草稿</Typography.Text>
+                                                <div style={{ marginTop: 4, whiteSpace: "pre-wrap", fontSize: 13 }}>{triageResult.suggestedReply}</div>
+                                            </div>
+                                        ) : null}
+
+                                        <Space>
+                                            <Button size="small" type="primary" icon={<CheckOutlined />} onClick={handleApplyTriageDraft}>
+                                                填入回复框与建议状态
+                                            </Button>
+                                            <Button
+                                                size="small"
+                                                icon={<CopyOutlined />}
+                                                onClick={() => copyText(formatTriageReportText(activeTicket, triageResult), "已复制 AI 排查报告")}
+                                            >
+                                                复制排查报告
+                                            </Button>
+                                        </Space>
+                                    </Flex>
+                                ) : (
+                                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                        点击后将自动结合工单诊断 JSON、提交人近期 AI 日志、画布生图任务、脱敏渠道配置与近期变更记录进行根因排查，并生成可直接微调发送的回复草稿。
+                                    </Typography.Text>
+                                )}
+                            </Flex>
+                        </Card>
 
                         <Form form={replyForm} layout="vertical" requiredMark={false}>
                             <Form.Item name="status" label="工单状态" rules={[{ required: true }]}>

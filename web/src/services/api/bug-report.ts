@@ -33,7 +33,7 @@ export type SubmitBugReportPayload = {
     pageUrl?: string;
 };
 
-import { apiDelete, apiGet, apiPatch, compactApiParams } from "@/services/api/request";
+import { apiDelete, apiGet, apiPatch, apiPost, compactApiParams } from "@/services/api/request";
 
 export type BugReportStatus = "open" | "in_progress" | "resolved" | "closed";
 
@@ -86,6 +86,34 @@ export type BugReportListResponse = {
     items: BugReportRecord[];
     total: number;
     openCount: number;
+};
+
+export type BugReportAITriagePayload = {
+    instruction?: string;
+    model?: string;
+    channelId?: string;
+};
+
+export type BugReportAITriageResult = {
+    model: string;
+    channelName: string;
+    rootCause: string;
+    category: string;
+    severity: "low" | "medium" | "high" | "critical" | string;
+    confidence: "high" | "medium" | "low" | string;
+    evidence: string[];
+    devActions: string[];
+    suggestedStatus: BugReportStatus;
+    suggestedReply: string;
+    checkedSignals: {
+        aiLogCount: number;
+        failedAiLogCount: number;
+        canvasTaskCount: number;
+        failedCanvasTaskCount: number;
+        relatedTicketCount: number;
+        hasUserConfig: boolean;
+        hasChangelogContext: boolean;
+    };
 };
 
 export async function fetchBugReportDiagnostics(token?: string): Promise<BugReportDiagnosticsResponse | null> {
@@ -148,4 +176,8 @@ export async function updateAdminBugReport(
 
 export async function deleteAdminBugReport(token: string, id: string) {
     return apiDelete<{ deleted: boolean }>(`/api/admin/bug-reports/${encodeURIComponent(id)}`, token);
+}
+
+export async function triageAdminBugReport(token: string, id: string, payload: BugReportAITriagePayload = {}) {
+    return apiPost<BugReportAITriageResult>(`/api/admin/bug-reports/${encodeURIComponent(id)}/ai-triage`, payload, token);
 }

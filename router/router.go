@@ -200,6 +200,9 @@ func New() *gin.Engine {
 	admin.GET("/ai-logs", gin.WrapF(handler.AdminAICallLogs))
 	admin.DELETE("/ai-logs", gin.WrapF(handler.AdminDeleteAICallLogs))
 	admin.GET("/bug-reports", gin.WrapF(handler.AdminBugReports))
+	admin.POST("/bug-reports/:id/ai-triage", func(c *gin.Context) {
+		handler.AdminTriageBugReport(c.Writer, c.Request, c.Param("id"))
+	})
 	admin.PATCH("/bug-reports/:id", func(c *gin.Context) {
 		handler.AdminUpdateBugReport(c.Writer, c.Request, c.Param("id"))
 	})

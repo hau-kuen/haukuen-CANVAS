@@ -5,6 +5,14 @@ description: 当前版本已实现但仍需人工验证的变更项
 
 # 待测试
 
+## 反馈工单 AI Agent 与工单暴露问题修复
+
+- **管理后台工单 AI Agent 自动排查与生成回复**：
+  - 进入 `/admin/bug-reports` 点击任意工单「处理」，在弹窗内点击「一键 AI 排查并生成回复」（可选填补充排查指令）；AI Agent 自动结合工单诊断 JSON、提交人近期 AI 日志/画布生图任务、脱敏渠道配置与近期变更记录给出根因结论、关键证据、开发建议与回复草稿；点击「填入回复框与建议状态」后可微调并保存。
+- **消除 `/music` 404 噪音与上游余额不足报错清晰化**：
+  - 顶部导航与移动端抽屉不再预取无效的 `/music`，工单自检不再出现 `HTTP 404 GET /music`。
+  - 当 grsai 等上游以 HTTP 200 返回业务错误（如 `insufficient credits`）时，后端 `ai_call_logs` 与工单 `recentServerErrors` 能准确记录错误并触发退费，节点展示中文余额不足说明并保留原始报错；APIMart / KIE 等非 OpenAI 渠道使用 `nano-banana` / `nanobanana3` 二次图生图不再误切 `/chat/completions`。
+
 ## 反馈工单修复（刷新丢画布/会话 + nano-banana 3 尺寸与 2K/4K 失效）
 
 - **刷新页面不再丢失画布、图片与会话**：

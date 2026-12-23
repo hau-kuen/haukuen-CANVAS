@@ -2,6 +2,8 @@
 
 ## Unreleased
 
++ [新增] 管理后台反馈工单页新增「AI Agent 自动排查与回复」能力（后端 `POST /api/admin/bug-reports/:id/ai-triage` 自动聚合提交人近期 AI 日志、画布任务、脱敏渠道配置与 Unreleased 变更记录，输出根因分析、关键证据、开发建议及可一键填入的回复草稿）
++ [修复] 修复顶部导航残留未上线 `/music` 链接导致的 `HTTP 404 GET /music` 预取噪音；修复上游 HTTP 200 业务错误（如 grsai `insufficient credits`）未写入 AI 错误日志且不触发退费的问题，并补充中文余额不足提示；修复非 OpenAI 渠道 `nano-banana` 图生图误路由至 `/chat/completions` 并兼容无连字符模型名 `nanobanana3`
 + [修复] 修复刷新画布页面后画布、图片与助手会话丢失（移除 `useCanvasStore` 对已废弃 `useUserStore.persist` 的调用，改为等待登录态就绪并补齐页面卸载前本地与云端落盘；新增前端防空数组误覆盖保护）
 + [新增] 服务端画布自动快照备份：每次保存画布同步原子落盘 `latest.json`，并按 5 分钟最小间隔保留最近 20 份历史快照（默认落到数据库同级 `canvas-backups`，支持 `CANVAS_BACKUP_DIR` 自定义目录）
 + [修复] 修复图像设置面板切换质量档位（1K/2K/4K）时下方 W×H 尺寸未同步更新的问题，点击 2K/4K 比例预设时同步联动质量选中态

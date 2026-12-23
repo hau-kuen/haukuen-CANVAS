@@ -137,7 +137,8 @@ export default function AdminBugReportsPage() {
         onSuccess: (result) => {
             setTriageError("");
             setTriageResult(result);
-            message.success(`AI 排查完成（已核查 ${result.checkedSignals.aiLogCount} 条 AI 日志、${result.checkedSignals.canvasTaskCount} 条画布任务）`);
+            const modeLabel = result.mode === "rule" ? "内置规则引擎（免 API）" : `AI 模型 ${result.model}`;
+            message.success(`排查完成（${modeLabel} · 核查 ${result.checkedSignals.aiLogCount} 条 AI 日志、${result.checkedSignals.canvasTaskCount} 条画布任务）`);
         },
         onError: (error) => {
             const msg = error instanceof Error ? error.message : "AI 排查失败";
@@ -445,7 +446,7 @@ export default function AdminBugReportsPage() {
                             title={
                                 <Space size={6}>
                                     <RobotOutlined />
-                                    <span>AI Agent 自动排查与回复</span>
+                                    <span>智能排查与回复助手</span>
                                 </Space>
                             }
                             extra={
@@ -456,7 +457,7 @@ export default function AdminBugReportsPage() {
                                     loading={triageMutation.isPending}
                                     onClick={() => void triageMutation.mutateAsync({ id: activeTicket.id, instruction: triageInstruction })}
                                 >
-                                    {triageResult ? "重新排查" : "一键 AI 排查并生成回复"}
+                                    {triageResult ? "重新排查" : "一键智能排查并生成回复"}
                                 </Button>
                             }
                         >
@@ -478,7 +479,14 @@ export default function AdminBugReportsPage() {
 
                                 {triageResult ? (
                                     <Flex vertical gap={10}>
+                                        {triageResult.fallbackNotice ? (
+                                            <Alert type="info" showIcon message={triageResult.fallbackNotice} />
+                                        ) : null}
+
                                         <Space wrap size={[6, 6]}>
+                                            <Tag color={triageResult.mode === "rule" ? "cyan" : "purple"}>
+                                                {triageResult.mode === "rule" ? "内置规则引擎（免 API）" : "AI 大模型深度排查"}
+                                            </Tag>
                                             <Tag color="blue">{triageResult.category}</Tag>
                                             <Tag color={SEVERITY_META[triageResult.severity]?.color || "default"}>
                                                 {SEVERITY_META[triageResult.severity]?.label || triageResult.severity}
@@ -524,22 +532,31 @@ export default function AdminBugReportsPage() {
                                             </div>
                                         ) : null}
 
-                                        <Space>
+                                        <Space wrap>
                                             <Button size="small" type="primary" icon={<CheckOutlined />} onClick={handleApplyTriageDraft}>
                                                 填入回复框与建议状态
                                             </Button>
                                             <Button
                                                 size="small"
                                                 icon={<CopyOutlined />}
-                                                onClick={() => copyText(formatTriageReportText(activeTicket, triageResult), "已复制 AI 排查报告")}
+                                                onClick={() => copyText(formatTriageReportText(activeTicket, triageResult), "已复制排查报告")}
                                             >
                                                 复制排查报告
                                             </Button>
+                                            {triageResult.evidenceMarkdown ? (
+                                                <Button
+                                                    size="small"
+                                                    icon={<CopyOutlined />}
+                                                    onClick={() => copyText(triageResult.evidenceMarkdown || "", "已复制脱敏取证包，可直接发给外部 AI 分析")}
+                                                >
+                                                    复制脱敏取证包（发外部 AI）
+                                                </Button>
+                                            ) : null}
                                         </Space>
                                     </Flex>
                                 ) : (
                                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                                        点击后将自动结合工单诊断 JSON、提交人近期 AI 日志、画布生图任务、脱敏渠道配置与近期变更记录进行根因排查，并生成可直接微调发送的回复草稿。
+                                        无需额外配置 AI API 即可使用：默认自动结合后端真实 AI 日志、画布任务、脱敏渠道配置与近期变更记录完成排查并生成回复草稿；若已配置文本模型则自动升级为大模型深度分析。
                                     </Typography.Text>
                                 )}
                             </Flex>

@@ -92,11 +92,14 @@ export type BugReportAITriagePayload = {
     instruction?: string;
     model?: string;
     channelId?: string;
+    preferRule?: boolean;
 };
 
 export type BugReportAITriageResult = {
+    mode: "llm" | "rule" | string;
     model: string;
     channelName: string;
+    fallbackNotice?: string;
     rootCause: string;
     category: string;
     severity: "low" | "medium" | "high" | "critical" | string;
@@ -105,6 +108,7 @@ export type BugReportAITriageResult = {
     devActions: string[];
     suggestedStatus: BugReportStatus;
     suggestedReply: string;
+    evidenceMarkdown?: string;
     checkedSignals: {
         aiLogCount: number;
         failedAiLogCount: number;

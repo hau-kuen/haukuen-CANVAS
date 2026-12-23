@@ -18,6 +18,7 @@ type BugReportAITriageInput struct {
 	Instruction string `json:"instruction"`
 	Model       string `json:"model"`
 	ChannelID   string `json:"channelId"`
+	PreferRule  bool   `json:"preferRule"`
 }
 
 type BugReportAITriageSignals struct {
@@ -31,17 +32,20 @@ type BugReportAITriageSignals struct {
 }
 
 type BugReportAITriageResult struct {
-	Model           string                   `json:"model"`
-	ChannelName     string                   `json:"channelName"`
-	RootCause       string                   `json:"rootCause"`
-	Category        string                   `json:"category"`
-	Severity        string                   `json:"severity"`
-	Confidence      string                   `json:"confidence"`
-	Evidence        []string                 `json:"evidence"`
-	DevActions      []string                 `json:"devActions"`
-	SuggestedStatus string                   `json:"suggestedStatus"`
-	SuggestedReply  string                   `json:"suggestedReply"`
-	CheckedSignals  BugReportAITriageSignals `json:"checkedSignals"`
+	Mode             string                   `json:"mode"`
+	Model            string                   `json:"model"`
+	ChannelName      string                   `json:"channelName"`
+	FallbackNotice   string                   `json:"fallbackNotice,omitempty"`
+	RootCause        string                   `json:"rootCause"`
+	Category         string                   `json:"category"`
+	Severity         string                   `json:"severity"`
+	Confidence       string                   `json:"confidence"`
+	Evidence         []string                 `json:"evidence"`
+	DevActions       []string                 `json:"devActions"`
+	SuggestedStatus  string                   `json:"suggestedStatus"`
+	SuggestedReply   string                   `json:"suggestedReply"`
+	EvidenceMarkdown string                   `json:"evidenceMarkdown,omitempty"`
+	CheckedSignals   BugReportAITriageSignals `json:"checkedSignals"`
 }
 
 type bugTriageEvidenceBundle struct {
@@ -71,12 +75,23 @@ func TriageBugReportWithAI(ctx context.Context, id string, admin model.AuthUser,
 		return BugReportAITriageResult{}, safeMessageError{message: "工单不存在"}
 	}
 
-	channel, modelName, err := selectBugTriageChannel(admin, input.Model, input.ChannelID)
-	if err != nil {
-		return BugReportAITriageResult{}, err
+	bundle := collectBugTriageEvidence(report, strings.TrimSpace(input.Instruction))
+	evidenceMD := buildBugTriageEvidenceMarkdown(report, bundle)
+
+	if input.PreferRule {
+		result := runRuleBasedBugTriage(report, bundle)
+		result.EvidenceMarkdown = evidenceMD
+		return result, nil
 	}
 
-	bundle := collectBugTriageEvidence(report, strings.TrimSpace(input.Instruction))
+	channel, modelName, err := selectBugTriageChannel(admin, input.Model, input.ChannelID)
+	if err != nil {
+		result := runRuleBasedBugTriage(report, bundle)
+		result.FallbackNotice = "当前未配置可用文本模型 API，已自动使用内置规则引擎结合后端真实日志完成排查（无需外部 API）。"
+		result.EvidenceMarkdown = evidenceMD
+		return result, nil
+	}
+
 	messages := buildBugTriageMessages(bundle)
 
 	body, _ := json.Marshal(map[string]any{
@@ -115,7 +130,10 @@ func TriageBugReportWithAI(ctx context.Context, id string, admin model.AuthUser,
 			RequestBody:     truncateBugText(SanitizeBugReportText(string(body)), 4000),
 			Error:           err.Error(),
 		})
-		return BugReportAITriageResult{}, safeMessageError{message: "工单 AI Agent 调用失败：" + err.Error()}
+		fallback := runRuleBasedBugTriage(report, bundle)
+		fallback.FallbackNotice = "外部文本模型调用失败（" + truncateBugText(err.Error(), 120) + "），已自动降级为内置规则引擎排查。"
+		fallback.EvidenceMarkdown = evidenceMD
+		return fallback, nil
 	}
 	defer response.Body.Close()
 
@@ -136,7 +154,10 @@ func TriageBugReportWithAI(ctx context.Context, id string, admin model.AuthUser,
 			ResponseBody:    truncateBugText(string(responseBody), 4000),
 			Error:           errMsg.Error(),
 		})
-		return BugReportAITriageResult{}, errMsg
+		fallback := runRuleBasedBugTriage(report, bundle)
+		fallback.FallbackNotice = "外部文本模型返回异常（" + truncateBugText(errMsg.Error(), 120) + "），已自动降级为内置规则引擎排查。"
+		fallback.EvidenceMarkdown = evidenceMD
+		return fallback, nil
 	}
 
 	content := extractChatMessage(string(responseBody))
@@ -158,13 +179,18 @@ func TriageBugReportWithAI(ctx context.Context, id string, admin model.AuthUser,
 			ResponseBody:    truncateBugText(string(responseBody), 4000),
 			Error:           "模型返回为空",
 		})
-		return BugReportAITriageResult{}, safeMessageError{message: "工单 AI Agent 返回内容为空，请重试或切换文本模型"}
+		fallback := runRuleBasedBugTriage(report, bundle)
+		fallback.FallbackNotice = "外部文本模型返回内容为空，已自动降级为内置规则引擎排查。"
+		fallback.EvidenceMarkdown = evidenceMD
+		return fallback, nil
 	}
 
 	result := parseBugTriageModelOutput(content, report.Status)
+	result.Mode = "llm"
 	result.Model = modelName
 	result.ChannelName = channel.Name
 	result.CheckedSignals = bundle.Signals
+	result.EvidenceMarkdown = evidenceMD
 
 	SaveAICallLog(AICallLogInput{
 		UserID:          admin.ID,
@@ -663,4 +689,292 @@ func compactStringSlice(values []string) []string {
 		}
 	}
 	return out
+}
+
+func runRuleBasedBugTriage(report model.BugReport, bundle bugTriageEvidenceBundle) BugReportAITriageResult {
+	combinedParts := []string{
+		report.Title,
+		report.Description,
+		report.Diagnosis,
+		report.DiagnosticsJSON,
+		bundle.AdminInstruction,
+	}
+	for _, task := range bundle.RecentCanvasTasks {
+		if s, ok := task["error"].(string); ok && s != "" {
+			combinedParts = append(combinedParts, s)
+		}
+		if s, ok := task["model"].(string); ok && s != "" {
+			combinedParts = append(combinedParts, s)
+		}
+	}
+	for _, logItem := range bundle.RecentAILogs {
+		if s, ok := logItem["error"].(string); ok && s != "" {
+			combinedParts = append(combinedParts, s)
+		}
+	}
+	combined := strings.Join(combinedParts, "\n")
+	lower := strings.ToLower(combined)
+
+	channelMode := ""
+	imageModel := ""
+	if bundle.SubmitterConfig != nil {
+		if v, ok := bundle.SubmitterConfig["channelMode"].(string); ok {
+			channelMode = strings.TrimSpace(v)
+		}
+		if v, ok := bundle.SubmitterConfig["imageModel"].(string); ok {
+			imageModel = strings.TrimSpace(v)
+		}
+	}
+	if channelMode == "" && strings.Contains(lower, `"channelmode":"local"`) {
+		channelMode = "local"
+	} else if channelMode == "" && strings.Contains(lower, `"channelmode":"remote"`) {
+		channelMode = "remote"
+	}
+
+	evidence := make([]string, 0, 8)
+	if channelMode != "" {
+		modeText := "个人本地渠道（local）"
+		if channelMode == "remote" {
+			modeText = "平台公共渠道（remote）"
+		}
+		if imageModel != "" {
+			evidence = append(evidence, "提交人当前使用 "+modeText+"，默认生图模型："+imageModel)
+		} else {
+			evidence = append(evidence, "提交人当前使用 "+modeText)
+		}
+	}
+
+	var failedTasks []string
+	var lastFailedChannel, lastFailedModel, lastFailedEndpoint, lastFailedErr string
+	for _, task := range bundle.RecentCanvasTasks {
+		errText, _ := task["error"].(string)
+		statusText, _ := task["status"].(string)
+		if strings.TrimSpace(errText) == "" && !strings.EqualFold(statusText, "failed") {
+			continue
+		}
+		m, _ := task["model"].(string)
+		ch, _ := task["channelName"].(string)
+		ep, _ := task["endpoint"].(string)
+		if lastFailedErr == "" {
+			lastFailedChannel, lastFailedModel, lastFailedEndpoint, lastFailedErr = ch, m, ep, errText
+		}
+		failedTasks = append(failedTasks, strings.TrimSpace(m)+" / "+firstNonEmpty(ch, "未知渠道")+" ("+firstNonEmpty(ep, "-")+") -> "+truncateBugText(errText, 120))
+		if len(failedTasks) >= 3 {
+			break
+		}
+	}
+	for _, item := range failedTasks {
+		evidence = append(evidence, "画布失败任务："+item)
+	}
+
+	hasGenSuccess, hasChatFail := false, false
+	for _, logItem := range bundle.RecentAILogs {
+		ep, _ := logItem["endpoint"].(string)
+		errText, _ := logItem["error"].(string)
+		st, _ := logItem["status"].(int)
+		if ep == "/images/generations" && st >= 200 && st < 400 && strings.TrimSpace(errText) == "" {
+			hasGenSuccess = true
+		}
+		if ep == "/chat/completions" && (st >= 400 || strings.TrimSpace(errText) != "") {
+			hasChatFail = true
+		}
+	}
+	if hasGenSuccess && hasChatFail {
+		evidence = append(evidence, "近期 AI 日志呈现明显分化：文生图（/images/generations）成功，带参考图编辑（/chat/completions）失败")
+	}
+
+	hasMusic404 := strings.Contains(lower, "/music") && strings.Contains(lower, "404")
+	if hasMusic404 {
+		evidence = append(evidence, "诊断附带的 HTTP 404 GET /music 属于旧版顶部导航预取未上线页面产生的噪音，不影响生图主链路")
+	}
+
+	result := BugReportAITriageResult{
+		Mode:           "rule",
+		Model:          "内置规则引擎（免 API）",
+		ChannelName:    "本地自动取证",
+		CheckedSignals: bundle.Signals,
+	}
+
+	// 1. 上游渠道余额 / 积分不足
+	if strings.Contains(lower, "insufficient credits") || strings.Contains(lower, "insufficient_quota") || strings.Contains(lower, "insufficient balance") || strings.Contains(lower, "算力点不足") {
+		isLocal := channelMode != "remote" && !strings.Contains(lower, "算力点不足")
+		targetModel := firstNonEmpty(lastFailedModel, imageModel, "当前生图模型")
+		targetChannel := firstNonEmpty(lastFailedChannel, "上游模型渠道")
+		if isLocal {
+			result.Category = "上游渠道余额不足"
+			result.Severity = "medium"
+			result.Confidence = "high"
+			result.SuggestedStatus = "in_progress"
+			result.RootCause = "报错 `insufficient credits` 由上游模型渠道（" + targetChannel + "，模型 " + targetModel + "）直接返回；提交人当前为个人本地渠道（local），确认系该个人渠道账户积分/余额不足（或二次带图/高分辨率预扣额度高于当前余量），非画布本地算力扣除。"
+			result.DevActions = []string{
+				"确认提交人在对应上游平台（如 grsai / APIMart）检查个人 API Key 剩余积分并充值。",
+				"若提交人确认余额充足且「全新文生图正常、仅带参考图二次生成仍报 insufficient credits」，进一步核对 `/chat/completions` 与 `/images/generations` 的清晰度档位（1K/2K/4K）与渠道扣费差异。",
+			}
+			extraStep := ""
+			if strings.Contains(combined, "二次") || strings.Contains(combined, "再生成") || lastFailedEndpoint == "/chat/completions" {
+				extraStep = "\n2. 充值后重试，或先在画布新建节点试一次**全新文生图**对比：若全新文生图也报同样错误，即可确认是账户余额不足；若全新文生图正常、仅用生成结果再生成仍报错，请告知当前清晰度/张数设置我们继续核查。"
+			} else {
+				extraStep = "\n2. 充值后刷新页面重试即可；如切换其他有余额渠道也可立即恢复使用。"
+			}
+			musicNote := ""
+			if hasMusic404 {
+				musicNote = "\n\n（诊断中附带的 `/music` 404 为历史导航预取噪音，新版已清理，不影响生图。）"
+			}
+			result.SuggestedReply = "你好，已排查工单诊断与调用记录，报错节点（" + targetModel + "）返回的 `insufficient credits` 来自上游模型渠道（" + targetChannel + "）的**账户积分/余额不足**提示，当前你使用的是个人本地渠道配置。\n\n请按以下步骤核查：\n1. 登录上游渠道后台确认当前 API Key 对应的剩余积分/余额是否足够单次扣费（高分辨率 2K/4K 或一次多张会预扣更多额度）；" + extraStep + musicNote
+		} else {
+			result.Category = "平台算力点不足"
+			result.Severity = "low"
+			result.Confidence = "high"
+			result.SuggestedStatus = "in_progress"
+			result.RootCause = "提交人当前使用平台公共渠道，账号剩余算力点不足以覆盖本次模型调用费用。"
+			result.DevActions = []string{"在管理后台「用户管理」查看该用户剩余算力点并按需补充额度。"}
+			result.SuggestedReply = "你好，当前账号使用公共渠道的剩余算力点不足，请联系管理员补充额度，或切换为个人本地渠道后重试。"
+		}
+		evidence = append(evidence, "命中余额不足特征错误："+firstNonEmpty(lastFailedErr, "insufficient credits"))
+		result.Evidence = evidence
+		return result
+	}
+
+	// 2. 4K / 2K / 1K 清晰度或尺寸固定不生效
+	if (strings.Contains(lower, "4k") || strings.Contains(lower, "2k") || strings.Contains(lower, "1k") || strings.Contains(combined, "分辨率") || strings.Contains(combined, "清晰度") || strings.Contains(combined, "尺寸")) &&
+		(strings.Contains(lower, "nano-banana") || strings.Contains(lower, "nanobanana") || strings.Contains(combined, "画布") || strings.Contains(combined, "生图")) {
+		matchedFixes := matchChangelogItems(bundle.UnreleasedChanges, "nano-banana", "4k", "2k", "清晰度", "尺寸", "w×h")
+		for _, fix := range matchedFixes {
+			evidence = append(evidence, "命中 Unreleased 已修复记录："+fix)
+		}
+		result.Category = "已修复待部署/强刷验证"
+		result.Severity = "medium"
+		result.Confidence = "high"
+		result.SuggestedStatus = "resolved"
+		result.RootCause = "此前 `nano-banana`（含 `nano-banana-3` / `nanobanana3`）未完整透传 2K/4K 清晰度参数（`image_size`/`image_config`），且图像设置面板切质量档位时下方 W×H 未同步联动，导致出图固定停在 1K。该问题已在代码库修复并更新至 Unreleased。"
+		result.DevActions = []string{
+			"确认线上服务已重新构建并重启至最新提交（包含 e173886、aaff6db 及 3ca67c4）。",
+			"通知提交人按 Ctrl+Shift+R 强刷浏览器后复测 2K/4K 档位切换与出图分辨率。",
+		}
+		musicNote := ""
+		if hasMusic404 {
+			musicNote = "\n3. 附带的 `/music` 404 预取噪音已一并清理。"
+		}
+		result.SuggestedReply = "你好，该问题已定位并修复：\n1. 已补齐 `nano-banana-3`（含 `nanobanana3`）文生图与图生图的 2K/4K 清晰度与比例参数透传，并修复图像设置面板切换 1K/2K/4K 质量档位时下方 W×H 尺寸联动；\n2. 请按 `Ctrl + Shift + R` 强制刷新页面后重新选择「中 · 2K」或「高 · 4K」（或 `16:9(2k)` / `16:9(4k)` 预设）再生成验证。" + musicNote
+		result.Evidence = evidence
+		return result
+	}
+
+	// 3. 刷新页面丢画布 / 图片 / 会话
+	if (strings.Contains(combined, "刷新") || strings.Contains(combined, "重开")) &&
+		(strings.Contains(combined, "丢失") || strings.Contains(combined, "没了") || strings.Contains(combined, "空白") || strings.Contains(combined, "清空")) {
+		matchedFixes := matchChangelogItems(bundle.UnreleasedChanges, "刷新", "丢失", "快照备份")
+		for _, fix := range matchedFixes {
+			evidence = append(evidence, "命中 Unreleased 已修复记录："+fix)
+		}
+		result.Category = "已修复待部署/强刷验证"
+		result.Severity = "high"
+		result.Confidence = "high"
+		result.SuggestedStatus = "resolved"
+		result.RootCause = "此前前端刷新存在登录态未就绪覆写及卸载前未及时落盘的问题，已在最新代码中修复并补齐服务端画布自动快照备份（`canvas-backups`）。"
+		result.DevActions = []string{
+			"确认线上已部署含 `e173886` / `bc5cf0a` 的版本。",
+			"如用户需要找回历史画布，可从服务端数据库同级 `canvas-backups/<用户>/<项目ID>/snapshots/` 导入历史 JSON。",
+		}
+		result.SuggestedReply = "你好，刷新丢画布/图片/会话的问题已在新版修复，并新增了服务端自动快照备份。请按 `Ctrl + Shift + R` 强制刷新页面后复测；若需要找回此前丢失的画布，请提供画布名称或项目 ID，我们可从服务端快照目录协助恢复。"
+		result.Evidence = evidence
+		return result
+	}
+
+	// 4. 鉴权 / API Key 无效
+	if strings.Contains(lower, "invalid api key") || strings.Contains(lower, "incorrect api key") || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "status 401") || strings.Contains(lower, "http 401") || strings.Contains(lower, "403") {
+		result.Category = "渠道凭据/鉴权异常"
+		result.Severity = "medium"
+		result.Confidence = "medium"
+		result.SuggestedStatus = "in_progress"
+		result.RootCause = "日志或诊断中出现 401/403 鉴权失败特征，通常为当前模型渠道的 API Key 无效、过期、无该模型权限或账号登录态过期。"
+		result.DevActions = []string{
+			"核对失败调用对应的模型渠道与模型权限，确认 API Key 未过期且无多余空格。",
+			"若为画布自身接口 401，请引导用户重新登录刷新 Token。",
+		}
+		result.SuggestedReply = "你好，经排查本次报错属于渠道鉴权失败（401/403）。请在右上角「配置」中核对当前生图/文本渠道的 API Key 是否正确、未过期且已开通对应模型权限；若提示未登录请重新登录后重试。"
+		result.Evidence = evidence
+		return result
+	}
+
+	// 5. 网络超时 / 上游 5xx
+	if strings.Contains(lower, "timeout") || strings.Contains(lower, "请求超时") || strings.Contains(lower, "econnreset") || strings.Contains(lower, "502") || strings.Contains(lower, "503") || strings.Contains(lower, "504") {
+		result.Category = "上游接口超时/网络波动"
+		result.Severity = "medium"
+		result.Confidence = "medium"
+		result.SuggestedStatus = "in_progress"
+		result.RootCause = "上游模型服务响应超时或返回 502/503/504 网关异常，属于上游渠道瞬时拥堵或网络链路波动。"
+		result.DevActions = []string{
+			"查看「AI 调用日志」中对应渠道的耗时与状态码，确认是否为上游渠道整体波动。",
+			"如持续超时，建议临时切换备用渠道或降低单次并发张数/分辨率。",
+		}
+		result.SuggestedReply = "你好，经查对应请求在上游模型服务侧发生超时或 5xx 网关波动。建议稍后重试，或降低单次并发张数/切换备用渠道；如果持续复现，请告知具体时间和所用模型我们继续跟进。"
+		result.Evidence = evidence
+		return result
+	}
+
+	// 6. 通用兜底
+	result.Category = "待补充信息/进一步排查"
+	result.Severity = "medium"
+	result.Confidence = "low"
+	result.SuggestedStatus = "in_progress"
+	if lastFailedErr != "" {
+		result.RootCause = "已在后端画布任务中定位到提交人近期失败记录（模型 " + firstNonEmpty(lastFailedModel, "-") + "，渠道 " + firstNonEmpty(lastFailedChannel, "-") + "，报错：" + truncateBugText(lastFailedErr, 180) + "），建议结合上述日志进一步核对参数与渠道配置。"
+		result.SuggestedReply = "你好，已收到你的反馈并查到近期失败记录（模型：" + firstNonEmpty(lastFailedModel, "当前模型") + "，报错：" + truncateBugText(lastFailedErr, 140) + "）。我们正在进一步排查定位，麻烦补充下操作步骤和当前渠道设置，有进展会第一时间更新。"
+	} else {
+		result.RootCause = "已自动收集工单诊断与提交人近期日志（AI 日志 " + formatCount(bundle.Signals.AILogCount) + " 条、失败 " + formatCount(bundle.Signals.FailedAILogCount) + " 条；画布任务 " + formatCount(bundle.Signals.CanvasTaskCount) + " 条），暂未命中单一高置信故障模式，建议结合「脱敏取证包」或配置文本模型进一步深度分析。"
+		result.SuggestedReply = "你好，已收到反馈并完成初步自检排查。为加快定位，麻烦补充复现步骤、使用的具体模型名称及报错截图/时间点，我们确认后立即处理。"
+	}
+	result.DevActions = []string{
+		"点击「复制脱敏取证包」交给外部 AI 助手或对照「AI 调用日志」查看完整请求与响应细节。",
+		"如需在后台直接启用大模型深度分析，可在右上角「配置」中任选配置一个文本模型渠道（如 DeepSeek）。",
+	}
+	result.Evidence = evidence
+	return result
+}
+
+func matchChangelogItems(changes []string, keywords ...string) []string {
+	var matched []string
+	for _, item := range changes {
+		lower := strings.ToLower(item)
+		for _, kw := range keywords {
+			if strings.Contains(lower, strings.ToLower(kw)) {
+				matched = append(matched, item)
+				break
+			}
+		}
+		if len(matched) >= 3 {
+			break
+		}
+	}
+	return matched
+}
+
+func formatCount(n int) string {
+	if n <= 0 {
+		return "0"
+	}
+	buf := [20]byte{}
+	pos := len(buf)
+	for n > 0 {
+		pos--
+		buf[pos] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[pos:])
+}
+
+func buildBugTriageEvidenceMarkdown(report model.BugReport, bundle bugTriageEvidenceBundle) string {
+	encoded, _ := json.MarshalIndent(bundle, "", "  ")
+	var b strings.Builder
+	b.WriteString("## 无限画布工单脱敏取证包\n\n")
+	b.WriteString("- 工单编号：" + report.ID + "\n")
+	b.WriteString("- 标题：" + report.Title + "\n")
+	b.WriteString("- 提交人：" + firstNonEmpty(report.UserDisplayName, "未登录用户") + "\n")
+	b.WriteString("- 提交时间：" + report.CreatedAt + "\n")
+	b.WriteString("- 页面：" + firstNonEmpty(report.PageURL, "-") + "\n\n")
+	b.WriteString("请基于以下脱敏取证 JSON 分析根因并起草给用户的中文回复：\n\n```json\n")
+	b.WriteString(truncateBugText(string(encoded), 12000))
+	b.WriteString("\n```\n")
+	return b.String()
 }

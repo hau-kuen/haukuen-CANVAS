@@ -61,6 +61,7 @@ type triageBugReportRequest struct {
 	Instruction string `json:"instruction"`
 	Model       string `json:"model"`
 	ChannelID   string `json:"channelId"`
+	PreferRule  bool   `json:"preferRule"`
 }
 
 func MyBugReports(w http.ResponseWriter, r *http.Request) {
@@ -119,6 +120,7 @@ func AdminTriageBugReport(w http.ResponseWriter, r *http.Request, id string) {
 		Instruction: request.Instruction,
 		Model:       request.Model,
 		ChannelID:   request.ChannelID,
+		PreferRule:  request.PreferRule,
 	})
 	if err != nil {
 		FailError(w, err)

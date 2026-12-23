@@ -4,6 +4,7 @@
 
 + [修复] 修复刷新画布页面后画布、图片与助手会话丢失（移除 `useCanvasStore` 对已废弃 `useUserStore.persist` 的调用，改为等待登录态就绪并补齐页面卸载前本地与云端落盘；新增前端防空数组误覆盖保护）
 + [新增] 服务端画布自动快照备份：每次保存画布同步原子落盘 `latest.json`，并按 5 分钟最小间隔保留最近 20 份历史快照（默认落到数据库同级 `canvas-backups`，支持 `CANVAS_BACKUP_DIR` 自定义目录）
++ [修复] 修复图像设置面板切换质量档位（1K/2K/4K）时下方 W×H 尺寸未同步更新的问题，点击 2K/4K 比例预设时同步联动质量选中态
 + [修复] 修复 `nano-banana`（含 grsai `nano-banana-3`）生图选尺寸与 2K/4K 清晰度不生效的问题（补齐图生图 `image_config`、文生图 `aspect_ratio`/`image_size`/`image_config` 透传，以及 `9:16(2k)` 等高分辨率尺寸档位识别与 APIMart 误锁 1K 修复）
 + [新增] 画布 Agent 未手动选择 Skill 时按目录按需加载系统或用户 Skill；Soul 2.0 出图前优先加载匹配的 Soul Skill
 + [修复] 未确认人物授权时不再把训练照片上传到 Higgsfield

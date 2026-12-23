@@ -8,6 +8,7 @@ import {
     geminiImageSettings,
     normalizeGeminiImageRatio,
 } from "./image";
+import { resolveQualityDimensions, scaleExplicitSizeForQuality } from "@/components/image-settings-panel";
 import { defaultConfig, type AiConfig } from "@/stores/use-config-store";
 
 function makeConfig(overrides: Partial<AiConfig> = {}): AiConfig {
@@ -116,4 +117,16 @@ test("createChatImageBody preserves auto framing and sends image_config when siz
     const sizedConfig = makeConfig({ quality: "medium", size: "9:16" });
     const sizedBody = createChatImageBody(sizedConfig, "edit shoe", ["data:image/png;base64,AAA"], createImageRequestParams(sizedConfig));
     assert.deepEqual(sizedBody.image_config, { aspect_ratio: "9:16", image_size: "2K" });
+});
+
+test("ImageSettingsPanel dimension helpers update W/H when switching quality tiers", () => {
+    const high23 = resolveQualityDimensions("high", "2:3", { width: 1024, height: 1536 });
+    assert.deepEqual(high23, { width: 2336, height: 3504 });
+    assert.equal(`${high23.width}x${high23.height}`, createImageRequestParams(makeConfig({ quality: "high", size: "2:3" })).size);
+    assert.deepEqual(resolveQualityDimensions("medium", "2:3", { width: 1024, height: 1536 }), { width: 1664, height: 2496 });
+    assert.deepEqual(resolveQualityDimensions("high", "16:9", { width: 1920, height: 1080 }), { width: 3840, height: 2160 });
+    assert.deepEqual(resolveQualityDimensions("auto", "2:3", { width: 1024, height: 1536 }), { width: 1024, height: 1536 });
+    assert.equal(scaleExplicitSizeForQuality("1024x1536", "high"), "2336x3504");
+    assert.equal(scaleExplicitSizeForQuality("2048x1152", "high"), "3840x2160");
+    assert.equal(scaleExplicitSizeForQuality("3840x2160", "medium"), "2048x1152");
 });

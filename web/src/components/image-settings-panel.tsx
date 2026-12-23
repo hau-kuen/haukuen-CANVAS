@@ -12,6 +12,11 @@ const qualityOptions = [
     { value: "medium", label: "中 · 2K" },
     { value: "low", label: "低 · 1K" },
 ];
+const QUALITY_BASE: Record<string, number> = {
+    low: 1024,
+    medium: 2048,
+    high: 2880,
+};
 const DIMENSION_STEP = 16;
 
 const aspectOptions = [
@@ -56,10 +61,19 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
     const activeSize = config.size || "auto";
     const selectedAspect = aspectOptions.find((item) => (item.size || item.value) === activeSize || item.value === activeSize);
-    const dimensions = readSizeDimensions(activeSize, selectedAspect || aspectOptions[0]);
+    const dimensions = resolveQualityDimensions(quality, activeSize, selectedAspect || aspectOptions[0]);
+    const selectQuality = (nextQuality: string) => {
+        onConfigChange("quality", nextQuality);
+        const scaled = scaleExplicitSizeForQuality(activeSize, nextQuality);
+        if (scaled && scaled !== activeSize) {
+            onConfigChange("size", scaled);
+        }
+    };
     const selectAspect = (value: string) => {
         const option = aspectOptions.find((item) => item.value === value);
         onConfigChange("size", option?.size || option?.value || "auto");
+        if (value.endsWith("-4k")) onConfigChange("quality", "high");
+        else if (value.endsWith("-2k")) onConfigChange("quality", "medium");
     };
     const updateDimension = (key: "width" | "height", value: number | null) => {
         const next = Math.max(1, Math.floor(value || dimensions[key] || 1024));
@@ -84,7 +98,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     <SettingTitle color={theme.node.muted}>质量</SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5">
                         {qualityOptions.map((item) => (
-                            <OptionPill key={item.value} selected={quality === item.value} theme={theme} onClick={() => onConfigChange("quality", item.value)}>
+                            <OptionPill key={item.value} selected={quality === item.value} theme={theme} onClick={() => selectQuality(item.value)}>
                                 {item.label}
                             </OptionPill>
                         ))}
@@ -252,12 +266,60 @@ function SettingTitle({ children, color }: { children: string; color: string }) 
     );
 }
 
-function readSizeDimensions(size: string, fallback: { width: number; height: number }) {
+function greatestCommonDivisor(a: number, b: number) {
+    a = Math.round(a);
+    b = Math.round(b);
+    while (b) {
+        const remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    return a || 1;
+}
+
+export function resolveQualityDimensions(quality: string, size: string, fallback: { width: number; height: number }) {
     const match = size?.match(/^(\d+)x(\d+)$/);
+    if (match) {
+        return {
+            width: Number(match[1]),
+            height: Number(match[2]),
+        };
+    }
+    const ratio = size?.match(/^(\d+):(\d+)$/);
+    const basePixels = QUALITY_BASE[quality];
+    if (ratio && basePixels) {
+        const w = Number(ratio[1]);
+        const h = Number(ratio[2]);
+        if (w > 0 && h > 0) {
+            const divisor = greatestCommonDivisor(w, h);
+            const rw = w / divisor;
+            const rh = h / divisor;
+            const unit = Math.max(DIMENSION_STEP, Math.round(Math.sqrt((basePixels * basePixels) / (rw * rh)) / DIMENSION_STEP) * DIMENSION_STEP);
+            return { width: rw * unit, height: rh * unit };
+        }
+    }
     return {
-        width: match ? Number(match[1]) : fallback.width,
-        height: match ? Number(match[2]) : fallback.height,
+        width: fallback.width,
+        height: fallback.height,
     };
+}
+
+export function scaleExplicitSizeForQuality(size: string, quality: string) {
+    const match = size?.match(/^(\d+)x(\d+)$/);
+    const basePixels = QUALITY_BASE[quality];
+    if (!match || !basePixels) return null;
+    const width = Number(match[1]);
+    const height = Number(match[2]);
+    if (!width || !height) return null;
+    const divisor = greatestCommonDivisor(width, height);
+    const ratioKey = `${width / divisor}:${height / divisor}`;
+    const tierSuffix = quality === "high" ? "-4k" : quality === "medium" ? "-2k" : "";
+    if (tierSuffix) {
+        const preset = aspectOptions.find((item) => item.value === `${ratioKey}${tierSuffix}`);
+        if (preset?.size) return preset.size;
+    }
+    const scaled = resolveQualityDimensions(quality, ratioKey, { width, height });
+    return `${scaled.width}x${scaled.height}`;
 }
 
 function alignDimension(value: number, enabled: boolean) {

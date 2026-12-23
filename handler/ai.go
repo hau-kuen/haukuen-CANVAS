@@ -291,7 +291,11 @@ func copyAIResponse(w http.ResponseWriter, request *http.Request, channel model.
 	}
 	w.WriteHeader(response.StatusCode)
 	responseBody := copyAIResponseBody(w, response.Body, !strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "video/"))
-	saveAIProxyLog(logContext, response.StatusCode, responseBody, "")
+	businessError := readUpstreamBusinessError([]byte(responseBody), response.Header.Get("Content-Type"))
+	if businessError != "" && onFailure != nil {
+		onFailure()
+	}
+	saveAIProxyLog(logContext, response.StatusCode, responseBody, businessError)
 }
 
 func copyAIResponseBody(w http.ResponseWriter, body io.Reader, capture bool) string {
@@ -399,6 +403,57 @@ func summarizeMultipartAIRequest(body []byte, contentType string) string {
 	return string(encoded)
 }
 
+func formatUpstreamAIErrorMessage(message string) string {
+	trimmed := strings.TrimSpace(message)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.Contains(trimmed, "上游模型渠道余额/积分不足") {
+		return trimmed
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "insufficient credits") || strings.Contains(lower, "insufficient_quota") || strings.Contains(lower, "insufficient balance") {
+		return fmt.Sprintf("上游模型渠道余额/积分不足，请检查当前渠道账户余额或切换渠道（原始错误：%s）", trimmed)
+	}
+	return trimmed
+}
+
+func readUpstreamBusinessError(body []byte, contentType string) string {
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if strings.Contains(ct, "text/event-stream") || strings.HasPrefix(ct, "video/") || strings.HasPrefix(ct, "audio/") || strings.HasPrefix(ct, "image/") {
+		return ""
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ""
+	}
+	var root struct {
+		Code    *int   `json:"code"`
+		Msg     string `json:"msg"`
+		Message string `json:"message"`
+		Error   any    `json:"error"`
+	}
+	if json.Unmarshal(trimmed, &root) != nil {
+		return ""
+	}
+	if root.Error != nil {
+		switch typed := root.Error.(type) {
+		case string:
+			if strings.TrimSpace(typed) != "" {
+				return strings.TrimSpace(typed)
+			}
+		case map[string]any:
+			if msg := firstNonEmpty(toStringSafe(typed["message"]), toStringSafe(typed["msg"])); strings.TrimSpace(msg) != "" {
+				return strings.TrimSpace(msg)
+			}
+		}
+	}
+	if root.Code != nil && *root.Code != 0 && *root.Code != http.StatusOK {
+		return firstNonEmpty(strings.TrimSpace(root.Msg), strings.TrimSpace(root.Message), fmt.Sprintf("上游接口返回错误码 %d", *root.Code))
+	}
+	return ""
+}
+
 func readUpstreamAIErrorMessage(body []byte, statusCode int) string {
 	var payload struct {
 		Error *struct {
@@ -409,13 +464,13 @@ func readUpstreamAIErrorMessage(body []byte, statusCode int) string {
 	}
 	if len(body) > 0 && json.Unmarshal(body, &payload) == nil {
 		if payload.Error != nil && strings.TrimSpace(payload.Error.Message) != "" {
-			return payload.Error.Message
+			return formatUpstreamAIErrorMessage(payload.Error.Message)
 		}
 		if strings.TrimSpace(payload.Msg) != "" {
-			return payload.Msg
+			return formatUpstreamAIErrorMessage(payload.Msg)
 		}
 		if strings.TrimSpace(payload.Message) != "" {
-			return payload.Message
+			return formatUpstreamAIErrorMessage(payload.Message)
 		}
 	}
 	if statusCode > 0 {

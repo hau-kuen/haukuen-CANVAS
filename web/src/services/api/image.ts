@@ -192,7 +192,12 @@ function isZhipuImageModel(model: string) {
 }
 
 function isNanoBananaModel(model: string) {
-    return model.trim().toLowerCase().includes("nano-banana");
+    const value = model.trim().toLowerCase();
+    return value.includes("nano-banana") || value.includes("nanobanana");
+}
+
+export function shouldUseNanoBananaChatEdit(config: AiConfig, referenceCount: number) {
+    return referenceCount > 0 && isNanoBananaModel(config.model) && channelProtocolForConfig(config) === "openai";
 }
 
 function normalizeZhipuImageQuality(model: string, quality: string) {
@@ -356,12 +361,24 @@ function parseResponsesPayload(payload: ResponsesApiResponse, mime: string): Gen
     return images;
 }
 
+export function formatUpstreamAIErrorMessage(message: string) {
+    const trimmed = message.trim();
+    if (!trimmed) return "";
+    if (trimmed.includes("上游模型渠道余额/积分不足")) return trimmed;
+    const lower = trimmed.toLowerCase();
+    if (lower.includes("insufficient credits") || lower.includes("insufficient_quota") || lower.includes("insufficient balance")) {
+        return `上游模型渠道余额/积分不足，请检查当前渠道账户余额或切换渠道（原始错误：${trimmed}）`;
+    }
+    return trimmed;
+}
+
 function readAxiosError(error: unknown, fallback: string) {
     if (axios.isAxiosError<{ error?: { message?: string }; msg?: string; code?: number }>(error)) {
         const responseData = error.response?.data;
-        return responseData?.msg || responseData?.error?.message || (error.response?.status ? `${fallback}：${error.response.status}` : fallback);
+        const raw = responseData?.msg || responseData?.error?.message || (error.response?.status ? `${fallback}：${error.response.status}` : fallback);
+        return formatUpstreamAIErrorMessage(raw) || fallback;
     }
-    return error instanceof Error ? error.message : fallback;
+    return error instanceof Error ? formatUpstreamAIErrorMessage(error.message) || fallback : fallback;
 }
 
 async function fetchErrorDetail(response: Response, fallback: string) {
@@ -370,9 +387,11 @@ async function fetchErrorDetail(response: Response, fallback: string) {
         if (!text.trim()) return { message: `${fallback}：${response.status}`, detail: `${response.status} ${response.statusText}` };
         try {
             const payload = JSON.parse(text) as { error?: { message?: string }; msg?: string; message?: string };
-            return { message: payload.msg || payload.error?.message || payload.message || `${fallback}：${response.status}`, detail: payload };
+            const raw = payload.msg || payload.error?.message || payload.message || `${fallback}：${response.status}`;
+            return { message: formatUpstreamAIErrorMessage(raw) || `${fallback}：${response.status}`, detail: payload };
         } catch {
-            return { message: text.trim() || `${fallback}：${response.status}`, detail: text };
+            const raw = text.trim() || `${fallback}：${response.status}`;
+            return { message: formatUpstreamAIErrorMessage(raw) || `${fallback}：${response.status}`, detail: text };
         }
     } catch {
         return { message: `${fallback}：${response.status}`, detail: `${response.status} ${response.statusText}` };
@@ -1013,8 +1032,8 @@ async function requestImages(config: AiConfig & { seedIndex?: number; seedCount?
     if (config.apiMode === "chat" && !isGeminiConfig(config) && !isZhipuImageModel(config.model)) return requestChatImagesSingle(config, prompt, inputImageDataUrls, params);
     if (config.apiMode === "responses" && !isGeminiConfig(config) && !isZhipuImageModel(config.model)) return requestResponsesSingle(config, prompt, inputImageDataUrls, params);
     if (references.length) {
-        // nano-banana（grsai 等 Gemini 系模型）不支持 /images/edits，图片编辑走 chat/completions（带图 + 指令）
-        if (isNanoBananaModel(config.model)) return requestChatImagesSingle(config, prompt, inputImageDataUrls, params);
+        // 仅 OpenAI 兼容渠道（如 grsai）的 nano-banana 走 chat/completions，避免劫持 APIMart / KIE 等专用协议渠道
+        if (shouldUseNanoBananaChatEdit(config, references.length)) return requestChatImagesSingle(config, prompt, inputImageDataUrls, params);
         return requestImageEditSingle(config, prompt, references, params);
     }
     return requestImageGenerationSingle(config, prompt, params);
@@ -1193,10 +1212,10 @@ async function createCanvasImageTaskRequest(config: AiConfig & { seedIndex?: num
             body: JSON.stringify({ endpoint: "/responses", ...meta, request: body }),
         };
     }
-    if (references.length && isNanoBananaModel(config.model)) {
+    if (shouldUseNanoBananaChatEdit(config, references.length)) {
         const inputImageDataUrls = (await Promise.all(references.map((image) => imageToDataUrl(image)))).filter(Boolean);
         // 实测（2026-11-23）：grsai 的 /draw/nano-banana 只做文生图，会无视 image 字段；
-        // 图生图 / 编辑走 /chat/completions，并按需通过 image_config 透传用户选定的比例与 1K/2K/4K 分辨率（auto 时不传 aspect_ratio，保留原图画幅）。
+        // 仅对 OpenAI 兼容渠道（如 grsai）的图生图 / 编辑走 /chat/completions，并透传 image_config，避免劫持 APIMart / KIE 协议。
         return {
             method: "POST",
             headers: jsonHeaders,

@@ -565,13 +565,13 @@ func readWrappedTaskError(payload []byte) string {
 		return ""
 	}
 	if root.Code != nil && *root.Code != 0 {
-		return firstNonEmpty(root.Msg, "AI 接口请求失败")
+		return formatUpstreamAIErrorMessage(firstNonEmpty(root.Msg, "AI 接口请求失败"))
 	}
 	if root.Error != nil {
 		if errMap, ok := root.Error.(map[string]any); ok {
-			return firstNonEmpty(toStringSafe(errMap["message"]), toStringSafe(errMap["msg"]), toStringSafe(root.Error))
+			return formatUpstreamAIErrorMessage(firstNonEmpty(toStringSafe(errMap["message"]), toStringSafe(errMap["msg"]), toStringSafe(root.Error)))
 		}
-		return toStringSafe(root.Error)
+		return formatUpstreamAIErrorMessage(toStringSafe(root.Error))
 	}
 	return ""
 }

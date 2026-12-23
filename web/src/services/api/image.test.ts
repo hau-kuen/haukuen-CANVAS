@@ -5,8 +5,10 @@ import {
     applyImageGenerationParams,
     createChatImageBody,
     createImageRequestParams,
+    formatUpstreamAIErrorMessage,
     geminiImageSettings,
     normalizeGeminiImageRatio,
+    shouldUseNanoBananaChatEdit,
 } from "./image";
 import { resolveQualityDimensions, scaleExplicitSizeForQuality } from "@/components/image-settings-panel";
 import { defaultConfig, type AiConfig } from "@/stores/use-config-store";
@@ -129,4 +131,32 @@ test("ImageSettingsPanel dimension helpers update W/H when switching quality tie
     assert.equal(scaleExplicitSizeForQuality("1024x1536", "high"), "2336x3504");
     assert.equal(scaleExplicitSizeForQuality("2048x1152", "high"), "3840x2160");
     assert.equal(scaleExplicitSizeForQuality("3840x2160", "medium"), "2048x1152");
+});
+
+test("shouldUseNanoBananaChatEdit only routes openai nano-banana/nanobanana edits to chat completions", () => {
+    assert.equal(shouldUseNanoBananaChatEdit(makeConfig({ model: "nano-banana-3" }), 1), true);
+    assert.equal(shouldUseNanoBananaChatEdit(makeConfig({ model: "nanobanana3" }), 1), true);
+    assert.equal(shouldUseNanoBananaChatEdit(makeConfig({ model: "nano-banana-3" }), 0), false);
+    const apimartConfig = makeConfig({
+        model: "nano-banana-3",
+        activeChannelId: "apimart-ch",
+        imageChannelId: "apimart-ch",
+        localChannels: [{ id: "apimart-ch", protocol: "apimart", name: "APIMart", baseUrl: "https://api.apimart.ai/v1", apiKey: "k", models: ["nano-banana-3"] }],
+    });
+    assert.equal(shouldUseNanoBananaChatEdit(apimartConfig, 1), false);
+    const kieConfig = makeConfig({
+        model: "nano-banana-3",
+        activeChannelId: "kie-ch",
+        imageChannelId: "kie-ch",
+        localChannels: [{ id: "kie-ch", protocol: "kie", name: "KIE", baseUrl: "https://api.kie.ai", apiKey: "k", models: ["nano-banana-3"] }],
+    });
+    assert.equal(shouldUseNanoBananaChatEdit(kieConfig, 1), false);
+});
+
+test("formatUpstreamAIErrorMessage clarifies insufficient credits without losing raw detail", () => {
+    const formatted = formatUpstreamAIErrorMessage("insufficient credits");
+    assert.match(formatted, /上游模型渠道余额\/积分不足/);
+    assert.match(formatted, /insufficient credits/);
+    assert.equal(formatUpstreamAIErrorMessage(formatted), formatted);
+    assert.equal(formatUpstreamAIErrorMessage("rate limit exceeded"), "rate limit exceeded");
 });

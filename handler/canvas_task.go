@@ -308,6 +308,14 @@ func runCanvasImageTask(task model.CanvasImageTask, user model.AuthUser, body []
 	task.Error = ""
 	task.ErrorDetail = ""
 	_, _ = service.SaveCanvasImageTask(task)
+	go service.AutoSyncGeneratedImagesToAssetHub(user, service.AssetHubAutoSyncInput{
+		ImageURLs: imageURLs,
+		Prompt:    task.Prompt,
+		Model:     task.Model,
+		Provider:  task.ChannelName,
+		ProjectID: task.SourceID,
+		NodeID:    task.NodeID,
+	})
 }
 
 func runCanvasAudioTask(task model.CanvasAudioTask, user model.AuthUser, body []byte, contentType string, channelID string, userChannelID string) {

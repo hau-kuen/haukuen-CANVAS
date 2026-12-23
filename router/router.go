@@ -169,6 +169,33 @@ func New() *gin.Engine {
 	api.GET("/team-assets/:id/thumb", func(c *gin.Context) {
 		handler.ServeTeamAssetThumb(c.Writer, c.Request, c.Param("id"))
 	})
+	api.GET("/asset-hub/assets/:id/thumb", middleware.OptionalAuth, func(c *gin.Context) {
+		handler.AssetHubAssetMedia(c.Writer, c.Request, c.Param("id"), "thumb")
+	})
+	api.GET("/asset-hub/assets/:id/file", middleware.OptionalAuth, func(c *gin.Context) {
+		handler.AssetHubAssetMedia(c.Writer, c.Request, c.Param("id"), "file")
+	})
+	api.OPTIONS("/asset-hub/drag-blob/:key", gin.WrapF(handler.AssetHubDragBlobOptions))
+	api.GET("/asset-hub/drag-blob/:key", func(c *gin.Context) {
+		handler.AssetHubDragBlob(c.Writer, c.Request, c.Param("key"))
+	})
+	v1.GET("/asset-hub/status", gin.WrapF(handler.AssetHubStatus))
+	v1.GET("/asset-hub/folders", gin.WrapF(handler.AssetHubFolders))
+	v1.GET("/asset-hub/tags", gin.WrapF(handler.AssetHubTags))
+	v1.GET("/asset-hub/assets", gin.WrapF(handler.AssetHubAssets))
+	v1.GET("/asset-hub/assets/:id", func(c *gin.Context) {
+		handler.AssetHubAssetDetail(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.POST("/asset-hub/assets/import", gin.WrapF(handler.AssetHubImportAsset))
+	v1.POST("/asset-hub/save", gin.WrapF(handler.AssetHubSaveAsset))
+	v1.POST("/asset-hub/auto-sync", gin.WrapF(handler.AssetHubAutoSync))
+	v1.POST("/asset-hub/projects/:id/register", func(c *gin.Context) {
+		handler.AssetHubRegisterProject(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.GET("/asset-hub/inbox", gin.WrapF(handler.AssetHubInbox))
+	v1.POST("/asset-hub/inbox/:pushId/ack", func(c *gin.Context) {
+		handler.AssetHubInboxAck(c.Writer, c.Request, c.Param("pushId"))
+	})
 	api.GET("/proxy-image", gin.WrapF(handler.ProxyImage))
 	api.GET("/prompts", middleware.OptionalAuth, gin.WrapF(handler.Prompts))
 	api.GET("/agent-skills", gin.WrapF(handler.AgentSkills))

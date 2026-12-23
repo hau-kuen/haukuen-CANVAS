@@ -41,6 +41,10 @@ type Config struct {
 	BugReportSMTPPass   string `env:"BUG_REPORT_SMTP_PASS" envDefault:""`
 	BugReportSMTPFrom   string `env:"BUG_REPORT_SMTP_FROM" envDefault:""`
 	BugReportToEmail    string `env:"BUG_REPORT_TO_EMAIL" envDefault:""`
+	// 局域网独立团队图库（LAN Asset Hub，如 http://127.0.0.1:41600）桥接配置
+	AssetHubURL       string `env:"ASSET_HUB_URL" envDefault:""`
+	AssetHubPublicURL string `env:"ASSET_HUB_PUBLIC_URL" envDefault:""`
+	AssetHubToken     string `env:"ASSET_HUB_TOKEN" envDefault:""`
 }
 
 var Cfg Config

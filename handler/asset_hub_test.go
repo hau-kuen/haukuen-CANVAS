@@ -1,0 +1,233 @@
+package handler
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tigerowo/infinite-canvas/config"
+	"github.com/tigerowo/infinite-canvas/model"
+	"github.com/tigerowo/infinite-canvas/service"
+)
+
+func makeTinyPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 6))
+	for y := 0; y < 6; y++ {
+		for x := 0; x < 8; x++ {
+			img.Set(x, y, color.RGBA{R: 220, G: 90, B: 40, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestAssetHubBridgeAndAutoSync(t *testing.T) {
+	pngBytes := makeTinyPNG(t)
+
+	var (
+		mu             sync.Mutex
+		capturedHeader http.Header
+		capturedMeta   map[string]any
+		capturedInboxQ string
+	)
+
+	mockHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/health":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"libraryName":"测试团队图库","user":{"id":"u1","username":"alice","displayName":"爱丽丝"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/assets":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"items":[{"id":"asset-1","name":"测试鞋图"}],"nextCursor":null,"hasMore":false}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/assets/asset-1/thumb":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/canvas-projects/inbox":
+			mu.Lock()
+			capturedInboxQ = r.URL.RawQuery
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"items":[{"id":"push-1","targetProjectId":"__active__","assetIds":["asset-1"],"assets":[{"id":"asset-1","name":"测试鞋图"}],"senderName":"爱丽丝","groupTitle":"推送组"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/assets/upload":
+			if err := r.ParseMultipartForm(10 << 20); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			var meta map[string]any
+			_ = json.Unmarshal([]byte(r.FormValue("metadata")), &meta)
+			mu.Lock()
+			capturedHeader = r.Header.Clone()
+			capturedMeta = meta
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"asset":{"id":"auto-1","sourceType":"canvas_auto"},"deduplicated":false}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockHub.Close()
+
+	prevCfg := config.Cfg
+	config.Cfg.AssetHubURL = mockHub.URL
+	config.Cfg.AssetHubPublicURL = "http://192.168.31.69:41600"
+	config.Cfg.AssetHubToken = "bridge-secret-token"
+	config.Cfg.JWTSecret = "test-jwt-secret"
+	defer func() { config.Cfg = prevCfg }()
+
+	alice := model.AuthUser{ID: "u-alice", Username: "alice", DisplayName: "爱丽丝", Role: model.UserRoleUser}
+
+	// 1. 状态接口返回 online + publicUrl + dragToken
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/asset-hub/status", nil)
+	req = req.WithContext(service.WithUser(req.Context(), alice))
+	rec := httptest.NewRecorder()
+	AssetHubStatus(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status HTTP=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var statusResp struct {
+		Code int `json:"code"`
+		Data struct {
+			Enabled     bool   `json:"enabled"`
+			Online      bool   `json:"online"`
+			PublicURL   string `json:"publicUrl"`
+			LibraryName string `json:"libraryName"`
+			DragToken   string `json:"dragToken"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &statusResp); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if !statusResp.Data.Enabled || !statusResp.Data.Online || statusResp.Data.LibraryName != "测试团队图库" || statusResp.Data.DragToken == "" {
+		t.Fatalf("unexpected status data: %+v", statusResp.Data)
+	}
+
+	// 2. 资产列表附带签名 thumbProxyUrl，且凭签名能正确取到缩略图，篡改签名返回 401
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/asset-hub/assets?limit=20", nil)
+	listReq = listReq.WithContext(service.WithUser(listReq.Context(), alice))
+	listRec := httptest.NewRecorder()
+	AssetHubAssets(listRec, listReq)
+	var listResp struct {
+		Data struct {
+			Items []struct {
+				ID            string `json:"id"`
+				ThumbProxyURL string `json:"thumbProxyUrl"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(listRec.Body.Bytes(), &listResp)
+	if len(listResp.Data.Items) != 1 || !strings.HasPrefix(listResp.Data.Items[0].ThumbProxyURL, "/api/asset-hub/assets/asset-1/thumb?") {
+		t.Fatalf("unexpected thumbProxyUrl: %+v", listResp.Data.Items)
+	}
+
+	thumbReq := httptest.NewRequest(http.MethodGet, listResp.Data.Items[0].ThumbProxyURL, nil)
+	thumbRec := httptest.NewRecorder()
+	AssetHubAssetMedia(thumbRec, thumbReq, "asset-1", "thumb")
+	if thumbRec.Code != http.StatusOK || !bytes.Equal(thumbRec.Body.Bytes(), pngBytes) {
+		t.Fatalf("signed thumb failed: code=%d len=%d", thumbRec.Code, thumbRec.Body.Len())
+	}
+
+	badThumbReq := httptest.NewRequest(http.MethodGet, listResp.Data.Items[0].ThumbProxyURL+"tampered", nil)
+	badThumbRec := httptest.NewRecorder()
+	AssetHubAssetMedia(badThumbRec, badThumbReq, "asset-1", "thumb")
+	if badThumbRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for tampered sig, got %d", badThumbRec.Code)
+	}
+
+	// 3. 收件箱查询透传 projectId 与 includeActive
+	inboxReq := httptest.NewRequest(http.MethodGet, "/api/v1/asset-hub/inbox?projectId=proj-99", nil)
+	inboxReq = inboxReq.WithContext(service.WithUser(inboxReq.Context(), alice))
+	inboxRec := httptest.NewRecorder()
+	AssetHubInbox(inboxRec, inboxReq)
+	if inboxRec.Code != http.StatusOK || !strings.Contains(inboxRec.Body.String(), "push-1") {
+		t.Fatalf("inbox failed: code=%d body=%s", inboxRec.Code, inboxRec.Body.String())
+	}
+	mu.Lock()
+	if !strings.Contains(capturedInboxQ, "projectId=proj-99") || !strings.Contains(capturedInboxQ, "includeActive=1") {
+		t.Fatalf("unexpected inbox query: %s", capturedInboxQ)
+	}
+	mu.Unlock()
+
+	// 4. 跨窗拉图 CORS 与 dragToken 严格拦截非法 Origin / 非法 Token
+	badOriginReq := httptest.NewRequest(http.MethodGet, "/api/asset-hub/drag-blob/f1?token="+statusResp.Data.DragToken, nil)
+	badOriginReq.Header.Set("Origin", "http://evil.example.com")
+	badOriginRec := httptest.NewRecorder()
+	AssetHubDragBlob(badOriginRec, badOriginReq, "f1")
+	if badOriginRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for evil origin, got %d", badOriginRec.Code)
+	}
+
+	badTokenReq := httptest.NewRequest(http.MethodGet, "/api/asset-hub/drag-blob/f1?token=wrong", nil)
+	badTokenReq.Header.Set("Origin", "http://192.168.31.69:41600")
+	badTokenRec := httptest.NewRecorder()
+	AssetHubDragBlob(badTokenRec, badTokenReq, "f1")
+	if badTokenRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for wrong token, got %d", badTokenRec.Code)
+	}
+
+	optReq := httptest.NewRequest(http.MethodOptions, "/api/asset-hub/drag-blob/f1", nil)
+	optReq.Header.Set("Origin", "http://192.168.31.69:41600")
+	optRec := httptest.NewRecorder()
+	AssetHubDragBlobOptions(optRec, optReq)
+	if optRec.Code != http.StatusNoContent || optRec.Header().Get("Access-Control-Allow-Origin") != "http://192.168.31.69:41600" {
+		t.Fatalf("options CORS failed: code=%d acao=%s", optRec.Code, optRec.Header().Get("Access-Control-Allow-Origin"))
+	}
+
+	// 5. 自动沉淀画布生图：携带提示词、模型、sourceType=canvas_auto 以及服务代持头
+	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	service.AutoSyncGeneratedImagesToAssetHub(alice, service.AssetHubAutoSyncInput{
+		ImageURLs:    []string{dataURL},
+		Prompt:       "商业运动鞋棚拍主视觉，冷暖双色光影",
+		Model:        "nano-banana-3",
+		Provider:     "grsai",
+		ProjectID:    "proj-99",
+		ProjectTitle: "秋冬主视觉",
+		NodeID:       "node-1",
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		done := capturedMeta != nil
+		mu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if capturedMeta == nil {
+		t.Fatal("auto-sync did not upload to mock hub")
+	}
+	if capturedHeader.Get("X-Hub-Token") != "bridge-secret-token" {
+		t.Fatalf("missing X-Hub-Token: %q", capturedHeader.Get("X-Hub-Token"))
+	}
+	if capturedHeader.Get("X-Hub-Act-As-Username") != "alice" {
+		t.Fatalf("missing X-Hub-Act-As-Username: %q", capturedHeader.Get("X-Hub-Act-As-Username"))
+	}
+	if capturedMeta["sourceType"] != "canvas_auto" {
+		t.Fatalf("expected sourceType=canvas_auto, got %v", capturedMeta["sourceType"])
+	}
+	if capturedMeta["aiPrompt"] != "商业运动鞋棚拍主视觉，冷暖双色光影" {
+		t.Fatalf("expected aiPrompt recorded, got %v", capturedMeta["aiPrompt"])
+	}
+	if capturedMeta["aiModel"] != "nano-banana-3" || capturedMeta["ownerName"] != "爱丽丝" {
+		t.Fatalf("unexpected auto-sync metadata: %+v", capturedMeta)
+	}
+	_ = io.Discard
+}

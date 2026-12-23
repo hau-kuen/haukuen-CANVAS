@@ -132,6 +132,8 @@ export type CanvasNodeMetadata = {
     primaryImageId?: string;
     imageBatchExpanded?: boolean;
     storageKey?: string;
+    hubAssetId?: string;
+    hubSha256?: string;
     mimeType?: string;
     bytes?: number;
     durationMs?: number;

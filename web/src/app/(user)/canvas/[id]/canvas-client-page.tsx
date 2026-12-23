@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import dynamic from "next/dynamic";
 import { useParams, useRouter } from "next/navigation";
@@ -30,6 +30,10 @@ import { parseBrandPalette } from "@/services/api/user-memory";
 import { isKIEKlingV3Config, kieKlingOmniVariant } from "@/components/video-settings-panel";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { fetchTeamAssets, uploadTeamAssetJSON } from "@/services/api/team-assets";
+import { getCachedAssetHubStatus, importAssetFromHub, subscribeAssetHubStatus, type AssetHubItem } from "@/services/api/asset-hub";
+import { CanvasAssetHubSaveDialog } from "../components/canvas-asset-hub-save-dialog";
+import { useAssetHubInbox } from "../hooks/use-asset-hub-inbox";
+import { buildCanvasDragItemsForNodes, extractAssetHubDragPayload, extractAssetHubIdsFromDataTransfer, writeCanvasNodesDragPayload } from "../utils/asset-hub-drag";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useMemoryBrandStore } from "@/stores/use-memory-brand-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -2523,6 +2527,149 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         return savable(contextMenuNode) ? [contextMenuNode] : [];
     }, [contextMenuNode, nodes, selectedNodeIds]);
 
+    const assetHubStatus = useSyncExternalStore(subscribeAssetHubStatus, getCachedAssetHubStatus, getCachedAssetHubStatus);
+    const assetHubOnline = assetHubStatus.enabled && assetHubStatus.online;
+    const [assetHubSaveNodes, setAssetHubSaveNodes] = useState<CanvasNodeData[] | null>(null);
+
+    const saveToAssetHubTargetNodes = useMemo(() => {
+        if (!assetHubOnline) return [] as CanvasNodeData[];
+        return saveTargetNodes.filter((node) => isCanvasImageNodeType(node.type) && Boolean(node.metadata?.content || node.metadata?.storageKey));
+    }, [assetHubOnline, saveTargetNodes]);
+
+    const importHubItemsToCanvas = useCallback(
+        async (items: AssetHubItem[], position: Position, options?: { groupTitle?: string; senderName?: string }) => {
+            const token = useUserStore.getState().token;
+            if (!token) {
+                message.warning("请先登录后再从团队图库导入图片");
+                return;
+            }
+            if (!items.length) return;
+            const hideLoading = message.loading(
+                items.length > 1 ? `正在从团队图库导入 ${items.length} 张图片…` : "正在从团队图库导入图片…",
+                0,
+            );
+            try {
+                const importedList = await Promise.all(
+                    items.map(async (item) => {
+                        const imported = await importAssetFromHub(token, {
+                            assetId: item.id,
+                            projectId,
+                            projectTitle: currentProject?.title || "",
+                        });
+                        return { sourceItem: item, imported };
+                    }),
+                );
+
+                const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(importedList.length))));
+                const gap = 28;
+                const createdNodes: CanvasNodeData[] = [];
+                let cursorX = 0;
+                let cursorY = 0;
+                let rowHeight = 0;
+
+                const sized = await Promise.all(
+                    importedList.map(async ({ sourceItem, imported }) => {
+                        const asset = imported.asset || sourceItem;
+                        let w = imported.width || asset.width || 0;
+                        let h = imported.height || asset.height || 0;
+                        if (!w || !h) {
+                            const meta = await readImageMeta(imported.url).catch(() => ({ width: 512, height: 512 }));
+                            w = meta.width || 512;
+                            h = meta.height || 512;
+                        }
+                        const fitted = fitNodeSize(w, h);
+                        return { asset, imported, w, h, fitted };
+                    }),
+                );
+
+                const totalWidth = Math.min(sized.length, cols) * (sized[0]?.fitted.width || 320) + Math.max(0, Math.min(sized.length, cols) - 1) * gap;
+                const originX = position.x - totalWidth / 2;
+                const originY = position.y - (sized[0]?.fitted.height || 320) / 2;
+
+                sized.forEach(({ asset, imported, w, h, fitted }, index) => {
+                    if (index > 0 && index % cols === 0) {
+                        cursorX = 0;
+                        cursorY += rowHeight + gap;
+                        rowHeight = 0;
+                    }
+                    const nodeId = `image-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${index}`;
+                    createdNodes.push({
+                        id: nodeId,
+                        type: CanvasNodeType.Image,
+                        title: (asset.name || asset.aiPrompt || "图库图片").slice(0, 32),
+                        position: { x: originX + cursorX, y: originY + cursorY },
+                        width: fitted.width,
+                        height: fitted.height,
+                        metadata: {
+                            content: imported.url,
+                            storageKey: imported.storageKey || undefined,
+                            status: NODE_STATUS_SUCCESS,
+                            naturalWidth: w,
+                            naturalHeight: h,
+                            bytes: imported.bytes || asset.bytes || 0,
+                            mimeType: imported.mimeType || asset.mime || "image/png",
+                            prompt: asset.aiPrompt || undefined,
+                            model: asset.aiModel || undefined,
+                            hubAssetId: asset.id || undefined,
+                            hubSha256: asset.sha256 || undefined,
+                        },
+                    });
+                    cursorX += fitted.width + gap;
+                    rowHeight = Math.max(rowHeight, fitted.height);
+                });
+
+                if (createdNodes.length > 0) {
+                    setNodes((prev) => {
+                        const next = [...prev, ...createdNodes];
+                        nodesRef.current = next;
+                        return next;
+                    });
+                    setSelectedNodeIds(new Set(createdNodes.map((n) => n.id)));
+                    setSelectedConnectionId(null);
+                    const fromSuffix = options?.senderName ? `（来自 ${options.senderName}）` : "";
+                    message.success(`已从团队图库导入 ${createdNodes.length} 张图片${fromSuffix}`);
+                }
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "从团队图库导入图片失败");
+            } finally {
+                hideLoading();
+            }
+        },
+        [currentProject?.title, message, projectId],
+    );
+
+    const handleDragNodeToAssetHubStart = useCallback(
+        (event: ReactDragEvent, node: CanvasNodeData) => {
+            const status = getCachedAssetHubStatus();
+            if (!status.enabled || !status.online || !status.dragToken) {
+                event.preventDefault();
+                return;
+            }
+            const targets =
+                selectedNodeIdsRef.current.has(node.id) && selectedNodeIdsRef.current.size > 1
+                    ? nodesRef.current.filter((item) => selectedNodeIdsRef.current.has(item.id))
+                    : [node];
+            const dragItems = buildCanvasDragItemsForNodes(targets, projectId, currentProject?.title || "未命名画布");
+            if (!dragItems.length) {
+                event.preventDefault();
+                return;
+            }
+            writeCanvasNodesDragPayload(event.dataTransfer, dragItems, {
+                canvasOrigin: window.location.origin,
+                dragToken: status.dragToken,
+            });
+        },
+        [currentProject?.title, projectId],
+    );
+
+    useAssetHubInbox({
+        projectId,
+        projectTitle: currentProject?.title || "未命名画布",
+        nodes,
+        getCanvasCenter,
+        onImportHubItems: importHubItemsToCanvas,
+    });
+
     const handleSaveNodeToAssets = useCallback(async () => {
         const targets = saveTargetNodes;
         setContextMenu(null);
@@ -3534,22 +3681,35 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const handleDrop = useCallback(
         (event: ReactDragEvent<HTMLDivElement>) => {
             event.preventDefault();
+            const dropPos = screenToCanvas(event.clientX, event.clientY);
+            const hubPayload = extractAssetHubDragPayload(event.dataTransfer);
+            if (hubPayload?.items?.length) {
+                void importHubItemsToCanvas(hubPayload.items, dropPos);
+                return;
+            }
+            const hubUrlIds = extractAssetHubIdsFromDataTransfer(event.dataTransfer, getCachedAssetHubStatus().publicUrl);
+            if (hubUrlIds.length) {
+                void importHubItemsToCanvas(
+                    hubUrlIds.map((id) => ({ id }) as AssetHubItem),
+                    dropPos,
+                );
+                return;
+            }
             const payload = draggedAssetPayloadRef.current;
             if (event.dataTransfer.getData(CANVAS_ASSET_DRAG_TYPE) && payload) {
-                void insertAssetAt(payload, screenToCanvas(event.clientX, event.clientY));
+                void insertAssetAt(payload, dropPos);
                 return;
             }
             const files = Array.from(event.dataTransfer.files).filter((item) => item.type.startsWith("image/") || item.type.startsWith("video/") || isAudioFile(item));
             if (!files.length) return;
-            const pos = screenToCanvas(event.clientX, event.clientY);
             files.forEach((item, index) => {
-                const nextPosition = { x: pos.x + index * 48, y: pos.y + index * 48 };
+                const nextPosition = { x: dropPos.x + index * 48, y: dropPos.y + index * 48 };
                 void (isAudioFile(item)
                     ? createAudioFileNode(item, nextPosition)
                     : item.type.startsWith("video/") ? createVideoFileNode(item, nextPosition) : createImageFileNode(item, nextPosition, files.length === 1));
             });
         },
-        [createAudioFileNode, createImageFileNode, createVideoFileNode, insertAssetAt, screenToCanvas],
+        [createAudioFileNode, createImageFileNode, createVideoFileNode, importHubItemsToCanvas, insertAssetAt, screenToCanvas],
     );
 
     const pasteAssistantImage = useCallback(
@@ -5909,6 +6069,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     }, 0);
                 }}
                 onInsertAsset={handleAssetInsert}
+                onInsertHubAsset={(item) => void importHubItemsToCanvas([item], getCanvasCenter())}
             />
             <section className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar
@@ -6091,6 +6252,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                             onOpenQaReview={(node) => setQaModalNodeId(node.id)}
                             onOpenColorGrade={(node) => setColorGradeNodeId(node.id)}
                             onSelectReference={selectNodeReference}
+                            onDragToAssetHubStart={assetHubOnline ? handleDragNodeToAssetHubStart : undefined}
                             onContextMenu={(event, id) => {
                                 event.preventDefault();
                                 event.stopPropagation();
@@ -6268,6 +6430,12 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                         canSaveToAssets={saveTargetNodes.length > 0}
                         saveTargetCount={saveTargetNodes.length}
                         onSaveToAssets={() => void handleSaveNodeToAssets()}
+                        canSaveToAssetHub={saveToAssetHubTargetNodes.length > 0}
+                        saveToAssetHubCount={saveToAssetHubTargetNodes.length}
+                        onSaveToAssetHub={() => {
+                            setAssetHubSaveNodes(saveToAssetHubTargetNodes);
+                            setContextMenu(null);
+                        }}
                         onClose={() => setContextMenu(null)}
                         onCaptureVideoFrame={(position) => {
                             if (contextMenu.type !== "node") return;
@@ -6323,6 +6491,33 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 <input ref={anonymousInputRef} type="file" accept="image/*,video/*,audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav" className="hidden" onChange={handleAnonymousInputChange} />
 
                 <CanvasNodeInfoModal node={infoNode} open={Boolean(infoNode)} onClose={() => setInfoNodeId(null)} />
+
+                <CanvasAssetHubSaveDialog
+                    open={Boolean(assetHubSaveNodes?.length)}
+                    nodes={assetHubSaveNodes || []}
+                    projectId={projectId}
+                    projectTitle={currentProject?.title || "未命名画布"}
+                    onClose={() => setAssetHubSaveNodes(null)}
+                    onSaved={(results) => {
+                        const byNodeId = new Map(results.map((r) => [r.nodeId, r.asset]));
+                        setNodes((prev) => {
+                            const next = prev.map((node) => {
+                                const saved = byNodeId.get(node.id);
+                                if (!saved) return node;
+                                return {
+                                    ...node,
+                                    metadata: {
+                                        ...node.metadata,
+                                        hubAssetId: saved.id,
+                                        hubSha256: saved.sha256,
+                                    },
+                                };
+                            });
+                            nodesRef.current = next;
+                            return next;
+                        });
+                    }}
+                />
 
                 <Modal
                     title="截取音频"

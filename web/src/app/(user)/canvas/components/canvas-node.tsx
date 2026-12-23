@@ -5,8 +5,9 @@ import type { ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { useParams } from "next/navigation";
 import { Tooltip } from "antd";
-import { ChevronRight, Image as ImageIcon, ImageOff, Maximize2, Music2, Pause, Pin, Play, RefreshCw, Sliders, Star, Video } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Image as ImageIcon, ImageOff, Maximize2, Music2, Pause, Pin, Play, RefreshCw, Sliders, Star, Video } from "lucide-react";
 import { QA_VERDICT_META } from "@/services/api/canvas-qa";
+import { canDragNodeToAssetHub } from "../utils/asset-hub-drag";
 import { buildColorGradeCssFilter, isColorGradeActive, needsPixelColorGrading, renderColorGradedImageDataUrl, summarizeColorGrade } from "../utils/canvas-color-grade";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -62,6 +63,7 @@ type CanvasNodeProps = {
     onOpenQaReview?: (node: CanvasNodeData) => void;
     onOpenColorGrade?: (node: CanvasNodeData) => void;
     onSelectReference?: (nodeId: string) => void;
+    onDragToAssetHubStart?: (event: React.DragEvent, node: CanvasNodeData) => void;
     onContextMenu: (event: React.MouseEvent, nodeId: string) => void;
 };
 
@@ -131,6 +133,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onOpenQaReview,
     onOpenColorGrade,
     onSelectReference,
+    onDragToAssetHubStart,
     onContextMenu,
 }: CanvasNodeProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -446,6 +449,25 @@ export const CanvasNode = React.memo(function CanvasNode({
                 </div>
 
                 {showImageInfo && hasImageContent ? <ImageInfoBar node={data} /> : null}
+
+                {hasImageContent && !referenceSelectionState && onDragToAssetHubStart && canDragNodeToAssetHub(data) ? (
+                    <div
+                        draggable
+                        title="按住直接拖到团队图库窗口或文件夹入库（多选时自动批量拖出）"
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => event.stopPropagation()}
+                        onDragStart={(event) => {
+                            event.stopPropagation();
+                            onDragToAssetHubStart(event, data);
+                        }}
+                        className={`absolute left-2.5 top-2.5 z-[66] flex h-7 cursor-grab items-center gap-1 rounded-lg border px-2 text-[11px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.18)] backdrop-blur-md transition active:cursor-grabbing ${hovered ? "opacity-100" : "pointer-events-none opacity-0"}`}
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }}
+                    >
+                        <ArrowUpRight className="size-3" />
+                        <span>拖到图库</span>
+                    </div>
+                ) : null}
 
                 {hasImageContent && data.metadata?.qaReview && !referenceSelectionState ? (() => {
                     const meta = QA_VERDICT_META[data.metadata.qaReview.verdict];

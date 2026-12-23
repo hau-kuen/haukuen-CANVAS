@@ -2,9 +2,9 @@
 
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { useParams } from "next/navigation";
-import { Empty, Input, Pagination, Select, Spin } from "antd";
+import { Empty, Input, Pagination, Select, Spin, TreeSelect } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, ChevronRight, Clapperboard, Eye, FileText, Group, Image as ImageIcon, Music2, Plus, Search, Settings2, Type, Video } from "lucide-react";
+import { BookOpen, ChevronRight, Clapperboard, ExternalLink, Eye, FileText, Group, Image as ImageIcon, Music2, Plus, RefreshCw, Search, Settings2, Type, Video } from "lucide-react";
 import { motion } from "motion/react";
 
 import { AssetFormModal } from "@/components/assets/asset-form-modal";
@@ -13,8 +13,19 @@ import { useCopyText } from "@/hooks/use-copy-text";
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { cn } from "@/lib/utils";
 import { fetchAssetLibrary, type AssetLibraryItem } from "@/services/api/assets";
+import {
+    ensureAssetHubStatus,
+    fetchAssetHubAssets,
+    fetchAssetHubFolders,
+    fetchAssetHubTags,
+    getCachedAssetHubStatus,
+    subscribeAssetHubStatus,
+    type AssetHubFolderNode,
+    type AssetHubItem,
+} from "@/services/api/asset-hub";
 import { fetchPrompts, type Prompt } from "@/services/api/prompts";
 import { fetchTeamAssets, TEAM_ASSET_BUCKET_OPTIONS, type TeamAsset } from "@/services/api/team-assets";
+import { writeAssetHubSidebarDragPayload } from "../utils/asset-hub-drag";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -45,6 +56,7 @@ type Props = {
     onAssetDragStart: (payload: InsertAssetPayload) => void;
     onAssetDragEnd: () => void;
     onInsertAsset: (payload: InsertAssetPayload) => void;
+    onInsertHubAsset?: (item: AssetHubItem) => void;
 };
 
 const NODE_TYPE_ICON = {
@@ -95,7 +107,7 @@ const STATUS_COLOR: Record<string, string> = {
     error: "#ef4444",
 };
 
-export function CanvasSidePanel({ nodes, selectedNodeIds, open, width, onWidthChange, onFocusNode, onAssetDragStart, onAssetDragEnd, onInsertAsset }: Props) {
+export function CanvasSidePanel({ nodes, selectedNodeIds, open, width, onWidthChange, onFocusNode, onAssetDragStart, onAssetDragEnd, onInsertAsset, onInsertHubAsset }: Props) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [tab, setTab] = useState<PanelTab>("canvas");
     const [mounted, setMounted] = useState(open);
@@ -158,7 +170,7 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, open, width, onWidthCh
                     {tab === "canvas" ? (
                         <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} theme={theme} />
                     ) : tab === "assets" ? (
-                        <CanvasAssetsTab theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} onInsertAsset={onInsertAsset} />
+                        <CanvasAssetsTab theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} onInsertAsset={onInsertAsset} onInsertHubAsset={onInsertHubAsset} />
                     ) : (
                         <CanvasPromptsTab theme={theme} onInsert={onInsertAsset} />
                     )}
@@ -287,24 +299,47 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({
     onAssetDragStart,
     onAssetDragEnd,
     onInsertAsset,
+    onInsertHubAsset,
 }: {
     theme: CanvasTheme;
     onAssetDragStart: (payload: InsertAssetPayload) => void;
     onAssetDragEnd: () => void;
     onInsertAsset: (payload: InsertAssetPayload) => void;
+    onInsertHubAsset?: (item: AssetHubItem) => void;
 }) {
     const token = useUserStore((state) => state.token);
-    const [source, setSource] = useState<"team" | "mine" | "library">(token ? "team" : "mine");
+    const hubStatus = useSyncExternalStore(subscribeAssetHubStatus, getCachedAssetHubStatus, getCachedAssetHubStatus);
+    const [source, setSource] = useState<"hub" | "team" | "mine" | "library">(
+        token ? (hubStatus.enabled ? "hub" : "team") : "mine",
+    );
     const [formOpen, setFormOpen] = useState(false);
+    const autoSwitchedRef = useRef(false);
+
+    useEffect(() => {
+        if (!token) return;
+        void ensureAssetHubStatus(token);
+    }, [token]);
+
+    useEffect(() => {
+        if (hubStatus.enabled && hubStatus.online && !autoSwitchedRef.current && source === "team") {
+            autoSwitchedRef.current = true;
+            setSource("hub");
+        }
+    }, [hubStatus.enabled, hubStatus.online, source]);
 
     return (
         <div className="flex h-full flex-col">
-            <div className="flex items-center gap-4 px-3 pb-2 pt-1">
-                <AssetSourceTab label="团队图片库" active={source === "team"} theme={theme} onClick={() => setSource("team")} />
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 px-3 pb-2 pt-1">
+                {hubStatus.enabled ? (
+                    <AssetSourceTab label="团队图库" active={source === "hub"} theme={theme} onClick={() => setSource("hub")} />
+                ) : null}
+                <AssetSourceTab label={hubStatus.enabled ? "内置库" : "团队图片库"} active={source === "team"} theme={theme} onClick={() => setSource("team")} />
                 <AssetSourceTab label="我的素材" active={source === "mine"} theme={theme} onClick={() => setSource("mine")} />
                 <AssetSourceTab label="公共库" active={source === "library"} theme={theme} onClick={() => setSource("library")} />
             </div>
-            {source === "team" ? (
+            {source === "hub" && hubStatus.enabled ? (
+                <AssetHubSideTab theme={theme} publicUrl={hubStatus.publicUrl} online={hubStatus.online} onInsertHubAsset={onInsertHubAsset} />
+            ) : source === "team" ? (
                 <TeamAssetsSideTab theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} onInsertAsset={onInsertAsset} />
             ) : source === "mine" ? (
                 <MyAssetsTab theme={theme} onAdd={() => setFormOpen(true)} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} />
@@ -315,6 +350,289 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({
         </div>
     );
 });
+
+type HubFolderTreeOption = {
+    value: string;
+    title: string;
+    children?: HubFolderTreeOption[];
+};
+
+function toHubFolderTreeOptions(nodes: AssetHubFolderNode[]): HubFolderTreeOption[] {
+    return nodes.map((node) => ({
+        value: node.id,
+        title: typeof node.assetCount === "number" ? `${node.name} (${node.assetCount})` : node.name,
+        children: node.children?.length ? toHubFolderTreeOptions(node.children) : undefined,
+    }));
+}
+
+function AssetHubSideTab({
+    theme,
+    publicUrl,
+    online,
+    onInsertHubAsset,
+}: {
+    theme: CanvasTheme;
+    publicUrl: string;
+    online: boolean;
+    onInsertHubAsset?: (item: AssetHubItem) => void;
+}) {
+    const token = useUserStore((state) => state.token);
+    const [viewMode, setViewMode] = useState<"all" | "canvas_auto">("all");
+    const [keyword, setKeyword] = useState("");
+    const [folderId, setFolderId] = useState<string>("");
+    const [selectedTag, setSelectedTag] = useState<string>("");
+    const [items, setItems] = useState<AssetHubItem[]>([]);
+    const [nextCursor, setNextCursor] = useState<string | null>(null);
+    const [hasMore, setHasMore] = useState(false);
+    const [loadingMore, setLoadingMore] = useState(false);
+
+    const foldersQuery = useQuery({
+        queryKey: ["canvas-side-hub-folders", token],
+        queryFn: () => fetchAssetHubFolders(token),
+        enabled: Boolean(token) && online,
+        staleTime: 30_000,
+        retry: false,
+    });
+
+    const tagsQuery = useQuery({
+        queryKey: ["canvas-side-hub-tags", token],
+        queryFn: () => fetchAssetHubTags(token),
+        enabled: Boolean(token) && online,
+        staleTime: 30_000,
+        retry: false,
+    });
+
+    const assetsQuery = useQuery({
+        queryKey: ["canvas-side-hub-assets", token, viewMode, keyword, folderId, selectedTag],
+        queryFn: () =>
+            fetchAssetHubAssets(token, {
+                keyword,
+                folderId: viewMode === "canvas_auto" ? undefined : folderId || undefined,
+                includeSubfolders: Boolean(folderId),
+                tag: selectedTag || undefined,
+                sourceType: viewMode === "canvas_auto" ? "canvas_auto" : undefined,
+                limit: 30,
+            }),
+        enabled: Boolean(token) && online,
+        retry: false,
+    });
+
+    useEffect(() => {
+        if (!assetsQuery.data) return;
+        setItems(assetsQuery.data.items || []);
+        setNextCursor(assetsQuery.data.nextCursor ?? null);
+        setHasMore(Boolean(assetsQuery.data.hasMore));
+    }, [assetsQuery.data]);
+
+    const folderTreeData = useMemo(() => toHubFolderTreeOptions(foldersQuery.data?.tree || []), [foldersQuery.data?.tree]);
+    const tagOptions = useMemo(
+        () => (tagsQuery.data?.items || []).map((tag) => ({ label: typeof tag.assetCount === "number" ? `${tag.name} (${tag.assetCount})` : tag.name, value: tag.name })),
+        [tagsQuery.data?.items],
+    );
+
+    const handleLoadMore = async () => {
+        if (!token || !nextCursor || loadingMore) return;
+        setLoadingMore(true);
+        try {
+            const page = await fetchAssetHubAssets(token, {
+                keyword,
+                folderId: viewMode === "canvas_auto" ? undefined : folderId || undefined,
+                includeSubfolders: Boolean(folderId),
+                tag: selectedTag || undefined,
+                sourceType: viewMode === "canvas_auto" ? "canvas_auto" : undefined,
+                limit: 30,
+                cursor: nextCursor,
+            });
+            setItems((prev) => {
+                const seen = new Set(prev.map((it) => it.id));
+                return [...prev, ...(page.items || []).filter((it) => !seen.has(it.id))];
+            });
+            setNextCursor(page.nextCursor ?? null);
+            setHasMore(Boolean(page.hasMore));
+        } finally {
+            setLoadingMore(false);
+        }
+    };
+
+    if (!token) {
+        return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请先登录后浏览团队图库" className="pt-16" />;
+    }
+
+    if (!online) {
+        return (
+            <div className="flex flex-col items-center justify-center gap-2 px-4 pt-16 text-center text-xs opacity-70">
+                <div>团队图库服务暂未连接</div>
+                <button
+                    type="button"
+                    onClick={() => void ensureAssetHubStatus(token, true)}
+                    className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs transition hover:bg-black/5 dark:hover:bg-white/10"
+                    style={{ borderColor: theme.toolbar.border }}
+                >
+                    <RefreshCw className="size-3" />
+                    重新检测
+                </button>
+            </div>
+        );
+    }
+
+    return (
+        <>
+            <div className="flex items-center justify-between gap-1 px-3 pb-2">
+                <div className="flex items-center gap-1">
+                    {([
+                        ["all", "全部图库"],
+                        ["canvas_auto", "画布自动沉淀"],
+                    ] as const).map(([id, label]) => {
+                        const active = viewMode === id;
+                        return (
+                            <button
+                                key={id}
+                                type="button"
+                                onClick={() => setViewMode(id)}
+                                className="rounded-md px-2 py-0.5 text-[11px] font-medium transition hover:bg-black/5 dark:hover:bg-white/10"
+                                style={active ? { background: theme.toolbar.activeBg, color: theme.toolbar.activeText } : { color: theme.node.muted }}
+                            >
+                                {label}
+                            </button>
+                        );
+                    })}
+                </div>
+                <div className="flex items-center gap-1">
+                    <button
+                        type="button"
+                        title="刷新图库"
+                        onClick={() => {
+                            void foldersQuery.refetch();
+                            void tagsQuery.refetch();
+                            void assetsQuery.refetch();
+                        }}
+                        className="grid size-6 place-items-center rounded-md opacity-65 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+                    >
+                        <RefreshCw className="size-3.5" />
+                    </button>
+                    {publicUrl ? (
+                        <a
+                            href={publicUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="打开完整团队图库"
+                            className="grid size-6 place-items-center rounded-md opacity-65 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+                            style={{ color: theme.node.text }}
+                        >
+                            <ExternalLink className="size-3.5" />
+                        </a>
+                    ) : null}
+                </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 px-3 pb-2">
+                <div className="min-w-0">
+                    <div className="mb-1 text-xs opacity-50" style={{ color: theme.node.text }}>文件夹</div>
+                    <TreeSelect
+                        size="small"
+                        className="w-full"
+                        treeData={folderTreeData}
+                        value={folderId || undefined}
+                        onChange={(value) => setFolderId(typeof value === "string" ? value : "")}
+                        disabled={viewMode === "canvas_auto"}
+                        allowClear
+                        showSearch
+                        treeNodeFilterProp="title"
+                        placeholder="全部目录"
+                    />
+                </div>
+                <div className="min-w-0">
+                    <div className="mb-1 text-xs opacity-50" style={{ color: theme.node.text }}>标签</div>
+                    <Select
+                        size="small"
+                        className="w-full"
+                        value={selectedTag || undefined}
+                        onChange={(value) => setSelectedTag(value || "")}
+                        options={tagOptions}
+                        allowClear
+                        showSearch
+                        placeholder="全部标签"
+                    />
+                </div>
+            </div>
+            <div className="flex items-center gap-2 px-3 pb-2">
+                <Input
+                    size="small"
+                    allowClear
+                    prefix={<Search className="size-3.5 text-stone-400" />}
+                    placeholder="搜索图库名称/标签/提示词"
+                    value={keyword}
+                    onChange={(event) => setKeyword(event.target.value)}
+                />
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+                {assetsQuery.isLoading && !items.length ? (
+                    <div className="flex justify-center pt-16"><Spin size="small" /></div>
+                ) : items.length ? (
+                    <>
+                        <div className="grid grid-cols-2 gap-2 px-1 pt-1">
+                            {items.map((item) => (
+                                <div key={item.id} className="group relative">
+                                    <div
+                                        draggable
+                                        title={`${item.name}${item.aiPrompt ? `\n提示词：${item.aiPrompt}` : ""}\n按住拖入画布或点右上角插入`}
+                                        onDragStart={(event) => {
+                                            writeAssetHubSidebarDragPayload(event.dataTransfer, [item], folderId || undefined);
+                                        }}
+                                        className="relative aspect-square cursor-grab overflow-hidden rounded-xl border transition duration-200 hover:-translate-y-0.5 hover:shadow-lg active:cursor-grabbing"
+                                        style={{ borderColor: theme.node.stroke, background: theme.node.panel }}
+                                    >
+                                        {item.thumbProxyUrl ? (
+                                            <img
+                                                src={item.thumbProxyUrl}
+                                                alt={item.name}
+                                                loading="lazy"
+                                                className="size-full object-cover transition duration-300 group-hover:scale-[1.04]"
+                                            />
+                                        ) : (
+                                            <span className="grid size-full place-items-center"><ImageIcon className="size-7 opacity-40" /></span>
+                                        )}
+                                        {item.sourceType === "canvas_auto" ? (
+                                            <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-sky-600/85 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">
+                                                沉淀
+                                            </span>
+                                        ) : null}
+                                        {item.aiPrompt ? (
+                                            <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">
+                                                含词
+                                            </span>
+                                        ) : null}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => onInsertHubAsset?.(item)}
+                                        title="插入到画布中心"
+                                        className="absolute right-1.5 top-1.5 grid size-6 place-items-center rounded-md bg-black/65 text-white opacity-0 transition hover:bg-black/85 group-hover:opacity-100"
+                                    >
+                                        <Plus className="size-3.5" />
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                        {hasMore ? (
+                            <div className="mt-3 flex justify-center">
+                                <button
+                                    type="button"
+                                    disabled={loadingMore}
+                                    onClick={() => void handleLoadMore()}
+                                    className="rounded-md px-3 py-1 text-xs opacity-75 transition hover:bg-black/5 hover:opacity-100 disabled:opacity-40 dark:hover:bg-white/10"
+                                >
+                                    {loadingMore ? "加载中..." : "加载更多"}
+                                </button>
+                            </div>
+                        ) : null}
+                    </>
+                ) : (
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={viewMode === "canvas_auto" ? "暂无画布自动沉淀图片" : "暂无图库素材"} className="pt-16" />
+                )}
+            </div>
+        </>
+    );
+}
 
 function TeamAssetsSideTab({
     theme,

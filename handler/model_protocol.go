@@ -389,6 +389,27 @@ var builtinAIProtocols = []aiProtocolAdapter{
 		},
 	},
 	{
+		id: "grsai:nano-banana",
+		path: func(channel model.ModelChannel, modelName string, path string) (string, bool) {
+			if !isGrsaiNanoBananaImageChannel(channel, modelName) || !isGrsaiNanoBananaImageEndpoint(path) {
+				return path, false
+			}
+			return grsaiNanoBananaDrawPath, true
+		},
+		prepare: func(input aiProtocolRequest) (aiProtocolRequest, bool, error) {
+			if input.mode != aiProtocolProxyRequest || !isGrsaiNanoBananaImageChannel(input.channel, input.modelName) || !isGrsaiNanoBananaImageEndpoint(input.endpoint) {
+				return input, false, nil
+			}
+			input.failureLabel = "grsai image"
+			body, contentType, err := normalizeGrsaiImageBody(input.body, input.contentType, input.modelName)
+			input.body, input.contentType = body, contentType
+			return input, true, err
+		},
+		copyResponse: func(w http.ResponseWriter, response *http.Response, request *http.Request, channel model.ModelChannel, context aiLogContext, onFailure func()) bool {
+			return isGrsaiNanoBananaImageChannel(channel, context.Model) && copyGrsaiImageResponse(w, response, request, channel, context, onFailure)
+		},
+	},
+	{
 		id: service.ModelChannelProtocolGrsaiVideo,
 		path: func(channel model.ModelChannel, modelName string, path string) (string, bool) {
 			if !isGrsaiVideoChannel(channel, modelName) {

@@ -507,6 +507,102 @@ func AssetHubInboxAck(w http.ResponseWriter, r *http.Request, pushID string) {
 	proxyAssetHubJSON(w, r, http.MethodPost, "/api/v1/canvas-projects/inbox/"+url.PathEscape(pushID)+"/ack", nil, "")
 }
 
+// AssetHubColorLooks 代理查询团队图库 Color Look 色调资产列表。
+func AssetHubColorLooks(w http.ResponseWriter, r *http.Request) {
+	q := url.Values{}
+	for _, key := range []string{"keyword", "category", "sourceAssetId"} {
+		if v := strings.TrimSpace(r.URL.Query().Get(key)); v != "" {
+			q.Set(key, v)
+		}
+	}
+	endpoint := "/api/v1/color-looks"
+	if encoded := q.Encode(); encoded != "" {
+		endpoint += "?" + encoded
+	}
+	proxyAssetHubJSON(w, r, http.MethodGet, endpoint, nil, "")
+}
+
+// AssetHubColorLookDetail 代理获取单个 Color Look 色调资产详情。
+func AssetHubColorLookDetail(w http.ResponseWriter, r *http.Request, id string) {
+	proxyAssetHubJSON(w, r, http.MethodGet, "/api/v1/color-looks/"+url.PathEscape(strings.TrimSpace(id)), nil, "")
+}
+
+// AssetHubColorLookLUT 代理下载 Color Look 的标准 3D .cube LUT 文本。
+func AssetHubColorLookLUT(w http.ResponseWriter, r *http.Request, id string) {
+	user, _ := service.UserFromContext(r.Context())
+	if !service.AssetHubEnabled() {
+		FailWithStatus(w, http.StatusServiceUnavailable, "团队图库未配置")
+		return
+	}
+	endpoint := "/api/v1/color-looks/" + url.PathEscape(strings.TrimSpace(id)) + "/lut"
+	resp, err := service.AssetHubRequest(r.Context(), user, http.MethodGet, endpoint, nil, "")
+	if err != nil {
+		FailWithStatus(w, http.StatusBadGateway, "无法连接团队图库服务")
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		FailWithStatus(w, resp.StatusCode, readHubErrorMessage(errBytes, "读取色调 LUT 失败"))
+		return
+	}
+	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if ct == "" {
+		ct = "text/plain; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", ct)
+	if disp := strings.TrimSpace(resp.Header.Get("Content-Disposition")); disp != "" {
+		w.Header().Set("Content-Disposition", disp)
+	}
+	if cl := strings.TrimSpace(resp.Header.Get("Content-Length")); cl != "" {
+		w.Header().Set("Content-Length", cl)
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, resp.Body)
+}
+
+// AssetHubColorLookExtract 代理从参考图自动提取 5 色色盘与 33³ OKLab .cube LUT。
+func AssetHubColorLookExtract(w http.ResponseWriter, r *http.Request) {
+	proxyAssetHubWithRequestBody(w, r, http.MethodPost, "/api/v1/color-looks/extract", 20<<20, "application/json")
+}
+
+// AssetHubColorLookCreate 代理创建团队 Color Look 色调资产卡。
+func AssetHubColorLookCreate(w http.ResponseWriter, r *http.Request) {
+	proxyAssetHubWithRequestBody(w, r, http.MethodPost, "/api/v1/color-looks", 10<<20, "application/json")
+}
+
+// AssetHubColorLookUpdate 代理更新团队 Color Look 元数据或提示词碎片。
+func AssetHubColorLookUpdate(w http.ResponseWriter, r *http.Request, id string) {
+	proxyAssetHubWithRequestBody(w, r, http.MethodPatch, "/api/v1/color-looks/"+url.PathEscape(strings.TrimSpace(id)), 2<<20, "application/json")
+}
+
+// AssetHubColorLookReplaceLUT 代理覆盖团队 Color Look 的 .cube LUT 内容。
+func AssetHubColorLookReplaceLUT(w http.ResponseWriter, r *http.Request, id string) {
+	proxyAssetHubWithRequestBody(w, r, http.MethodPut, "/api/v1/color-looks/"+url.PathEscape(strings.TrimSpace(id))+"/lut", 10<<20, "application/json")
+}
+
+// AssetHubColorLookDelete 代理删除团队 Color Look 色调资产卡。
+func AssetHubColorLookDelete(w http.ResponseWriter, r *http.Request, id string) {
+	proxyAssetHubJSON(w, r, http.MethodDelete, "/api/v1/color-looks/"+url.PathEscape(strings.TrimSpace(id)), nil, "")
+}
+
+func proxyAssetHubWithRequestBody(w http.ResponseWriter, r *http.Request, method, endpoint string, maxBytes int64, defaultContentType string) {
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if err != nil {
+		Fail(w, "读取请求体失败")
+		return
+	}
+	if int64(len(bodyBytes)) > maxBytes {
+		FailWithStatus(w, http.StatusRequestEntityTooLarge, "请求体过大")
+		return
+	}
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct == "" {
+		ct = defaultContentType
+	}
+	proxyAssetHubJSON(w, r, method, endpoint, bytes.NewReader(bodyBytes), ct)
+}
+
 // AssetHubDragBlobOptions 处理画布→图库跨窗拖曳原图的 CORS 预检。
 func AssetHubDragBlobOptions(w http.ResponseWriter, r *http.Request) {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))

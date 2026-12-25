@@ -231,3 +231,150 @@ func TestAssetHubBridgeAndAutoSync(t *testing.T) {
 	}
 	_ = io.Discard
 }
+
+func TestAssetHubColorLookProxy(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		capturedCalls  []string
+		capturedQuery  string
+		capturedHeader http.Header
+		capturedLUT    string
+	)
+	sampleCube := "TITLE \"Studio Flash\"\nLUT_3D_SIZE 17\n"
+
+	mockHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		capturedCalls = append(capturedCalls, r.Method+" "+r.URL.Path)
+		capturedHeader = r.Header.Clone()
+		mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/color-looks":
+			mu.Lock()
+			capturedQuery = r.URL.RawQuery
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"items":[{"id":"look-1","name":"硬闪银盐","lutSize":33,"lutSource":"auto_oklab"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/color-looks/look-1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"look":{"id":"look-1","name":"硬闪银盐","lutSize":33}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/color-looks/look-1/lut":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="look-1.cube"`)
+			_, _ = w.Write([]byte(sampleCube))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/color-looks/extract":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"palette":[{"role":"shadow","hex":"#111111","weight":0.25}],"cubeText":"TITLE \"Extract\"\nLUT_3D_SIZE 17\n"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/color-looks":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"look":{"id":"look-2","name":"新建色调卡"}}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/color-looks/look-1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"look":{"id":"look-1","name":"硬闪银盐V2"}}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/color-looks/look-1/lut":
+			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			capturedLUT = string(raw)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"lutSize":33}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/color-looks/look-1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockHub.Close()
+
+	prevCfg := config.Cfg
+	config.Cfg.AssetHubURL = mockHub.URL
+	config.Cfg.AssetHubToken = "color-look-token"
+	defer func() { config.Cfg = prevCfg }()
+
+	bob := model.AuthUser{ID: "u-bob", Username: "bob", DisplayName: "鲍勃", Role: model.UserRoleUser}
+
+	// 1. 列表透传 keyword/category/sourceAssetId，过滤无关参数
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/asset-hub/color-looks?keyword=silver&category=film&sourceAssetId=a1&ignored=foo", nil)
+	listReq = listReq.WithContext(service.WithUser(listReq.Context(), bob))
+	listRec := httptest.NewRecorder()
+	AssetHubColorLooks(listRec, listReq)
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), "look-1") {
+		t.Fatalf("list color looks failed: code=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+	mu.Lock()
+	if !strings.Contains(capturedQuery, "keyword=silver") || !strings.Contains(capturedQuery, "category=film") || !strings.Contains(capturedQuery, "sourceAssetId=a1") || strings.Contains(capturedQuery, "ignored=") {
+		t.Fatalf("unexpected color looks query: %q", capturedQuery)
+	}
+	if capturedHeader.Get("X-Hub-Token") != "color-look-token" || capturedHeader.Get("X-Hub-Act-As-Username") != "bob" {
+		t.Fatalf("missing hub auth headers: token=%q actAs=%q", capturedHeader.Get("X-Hub-Token"), capturedHeader.Get("X-Hub-Act-As-Username"))
+	}
+	mu.Unlock()
+
+	// 2. 详情
+	detReq := httptest.NewRequest(http.MethodGet, "/api/v1/asset-hub/color-looks/look-1", nil)
+	detReq = detReq.WithContext(service.WithUser(detReq.Context(), bob))
+	detRec := httptest.NewRecorder()
+	AssetHubColorLookDetail(detRec, detReq, "look-1")
+	if detRec.Code != http.StatusOK || !strings.Contains(detRec.Body.String(), "look-1") {
+		t.Fatalf("detail failed: code=%d body=%s", detRec.Code, detRec.Body.String())
+	}
+
+	// 3. LUT 文本下载透传 Content-Type 与 Content-Disposition
+	lutReq := httptest.NewRequest(http.MethodGet, "/api/v1/asset-hub/color-looks/look-1/lut", nil)
+	lutReq = lutReq.WithContext(service.WithUser(lutReq.Context(), bob))
+	lutRec := httptest.NewRecorder()
+	AssetHubColorLookLUT(lutRec, lutReq, "look-1")
+	if lutRec.Code != http.StatusOK || lutRec.Body.String() != sampleCube {
+		t.Fatalf("lut download failed: code=%d body=%s", lutRec.Code, lutRec.Body.String())
+	}
+	if !strings.Contains(lutRec.Header().Get("Content-Type"), "text/plain") || !strings.Contains(lutRec.Header().Get("Content-Disposition"), "look-1.cube") {
+		t.Fatalf("unexpected lut headers: ct=%q disp=%q", lutRec.Header().Get("Content-Type"), lutRec.Header().Get("Content-Disposition"))
+	}
+
+	// 4. 提取、创建、更新、覆盖 LUT、删除
+	extReq := httptest.NewRequest(http.MethodPost, "/api/v1/asset-hub/color-looks/extract", strings.NewReader(`{"assetId":"a1"}`))
+	extReq = extReq.WithContext(service.WithUser(extReq.Context(), bob))
+	extRec := httptest.NewRecorder()
+	AssetHubColorLookExtract(extRec, extReq)
+	if extRec.Code != http.StatusOK || !strings.Contains(extRec.Body.String(), "#111111") {
+		t.Fatalf("extract failed: code=%d body=%s", extRec.Code, extRec.Body.String())
+	}
+
+	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/asset-hub/color-looks", strings.NewReader(`{"name":"新建色调卡"}`))
+	createReq = createReq.WithContext(service.WithUser(createReq.Context(), bob))
+	createRec := httptest.NewRecorder()
+	AssetHubColorLookCreate(createRec, createReq)
+	if createRec.Code != http.StatusOK || !strings.Contains(createRec.Body.String(), "look-2") {
+		t.Fatalf("create failed: code=%d body=%s", createRec.Code, createRec.Body.String())
+	}
+
+	updReq := httptest.NewRequest(http.MethodPatch, "/api/v1/asset-hub/color-looks/look-1", strings.NewReader(`{"name":"硬闪银盐V2"}`))
+	updReq = updReq.WithContext(service.WithUser(updReq.Context(), bob))
+	updRec := httptest.NewRecorder()
+	AssetHubColorLookUpdate(updRec, updReq, "look-1")
+	if updRec.Code != http.StatusOK || !strings.Contains(updRec.Body.String(), "硬闪银盐V2") {
+		t.Fatalf("update failed: code=%d body=%s", updRec.Code, updRec.Body.String())
+	}
+
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/asset-hub/color-looks/look-1/lut", strings.NewReader(`{"cubeText":"TITLE \"Custom\"\nLUT_3D_SIZE 17\n"}`))
+	putReq.Header.Set("Content-Type", "application/json")
+	putReq = putReq.WithContext(service.WithUser(putReq.Context(), bob))
+	putRec := httptest.NewRecorder()
+	AssetHubColorLookReplaceLUT(putRec, putReq, "look-1")
+	if putRec.Code != http.StatusOK || !strings.Contains(capturedLUT, "Custom") {
+		t.Fatalf("replace lut failed: code=%d body=%s", putRec.Code, putRec.Body.String())
+	}
+
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/asset-hub/color-looks/look-1", nil)
+	delReq = delReq.WithContext(service.WithUser(delReq.Context(), bob))
+	delRec := httptest.NewRecorder()
+	AssetHubColorLookDelete(delRec, delReq, "look-1")
+	if delRec.Code != http.StatusOK || !strings.Contains(delRec.Body.String(), "true") {
+		t.Fatalf("delete failed: code=%d body=%s", delRec.Code, delRec.Body.String())
+	}
+	if len(capturedCalls) != 8 {
+		t.Fatalf("expected 8 upstream calls, got %d: %v", len(capturedCalls), capturedCalls)
+	}
+}

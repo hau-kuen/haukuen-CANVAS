@@ -196,6 +196,24 @@ func New() *gin.Engine {
 	v1.POST("/asset-hub/inbox/:pushId/ack", func(c *gin.Context) {
 		handler.AssetHubInboxAck(c.Writer, c.Request, c.Param("pushId"))
 	})
+	v1.GET("/asset-hub/color-looks", gin.WrapF(handler.AssetHubColorLooks))
+	v1.POST("/asset-hub/color-looks/extract", gin.WrapF(handler.AssetHubColorLookExtract))
+	v1.POST("/asset-hub/color-looks", gin.WrapF(handler.AssetHubColorLookCreate))
+	v1.GET("/asset-hub/color-looks/:id", func(c *gin.Context) {
+		handler.AssetHubColorLookDetail(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.GET("/asset-hub/color-looks/:id/lut", func(c *gin.Context) {
+		handler.AssetHubColorLookLUT(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.PATCH("/asset-hub/color-looks/:id", func(c *gin.Context) {
+		handler.AssetHubColorLookUpdate(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.PUT("/asset-hub/color-looks/:id/lut", func(c *gin.Context) {
+		handler.AssetHubColorLookReplaceLUT(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.DELETE("/asset-hub/color-looks/:id", func(c *gin.Context) {
+		handler.AssetHubColorLookDelete(c.Writer, c.Request, c.Param("id"))
+	})
 	api.GET("/proxy-image", gin.WrapF(handler.ProxyImage))
 	api.GET("/prompts", middleware.OptionalAuth, gin.WrapF(handler.Prompts))
 	api.GET("/agent-skills", gin.WrapF(handler.AgentSkills))

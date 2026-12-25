@@ -586,6 +586,109 @@ func AssetHubColorLookDelete(w http.ResponseWriter, r *http.Request, id string) 
 	proxyAssetHubJSON(w, r, http.MethodDelete, "/api/v1/color-looks/"+url.PathEscape(strings.TrimSpace(id)), nil, "")
 }
 
+// AssetHubPoses 代理查询团队图库动作姿势库列表。
+func AssetHubPoses(w http.ResponseWriter, r *http.Request) {
+	q := url.Values{}
+	for _, key := range []string{"keyword", "framing", "poseCategory", "cameraAngle", "focusTarget", "assetId", "limit"} {
+		if v := strings.TrimSpace(r.URL.Query().Get(key)); v != "" {
+			q.Set(key, v)
+		}
+	}
+	endpoint := "/api/v1/poses"
+	if encoded := q.Encode(); encoded != "" {
+		endpoint += "?" + encoded
+	}
+	proxyAssetHubPoseJSON(w, r, http.MethodGet, endpoint, nil, "")
+}
+
+// AssetHubPoseBatch 代理批量创建/更新团队动作姿势记录。
+func AssetHubPoseBatch(w http.ResponseWriter, r *http.Request) {
+	proxyAssetHubPoseWithRequestBody(w, r, http.MethodPost, "/api/v1/poses/batch", 10<<20, "application/json")
+}
+
+// AssetHubPoseDetail 代理获取单个团队动作姿势详情。
+func AssetHubPoseDetail(w http.ResponseWriter, r *http.Request, id string) {
+	proxyAssetHubPoseJSON(w, r, http.MethodGet, "/api/v1/poses/"+url.PathEscape(strings.TrimSpace(id)), nil, "")
+}
+
+// AssetHubPoseCreate 代理创建或按 assetId 更新团队动作姿势记录。
+func AssetHubPoseCreate(w http.ResponseWriter, r *http.Request) {
+	proxyAssetHubPoseWithRequestBody(w, r, http.MethodPost, "/api/v1/poses", 10<<20, "application/json")
+}
+
+// AssetHubPoseUpdate 代理更新单个团队动作姿势元数据。
+func AssetHubPoseUpdate(w http.ResponseWriter, r *http.Request, id string) {
+	proxyAssetHubPoseWithRequestBody(w, r, http.MethodPatch, "/api/v1/poses/"+url.PathEscape(strings.TrimSpace(id)), 4<<20, "application/json")
+}
+
+// AssetHubPoseDelete 代理删除单个团队动作姿势记录。
+func AssetHubPoseDelete(w http.ResponseWriter, r *http.Request, id string) {
+	proxyAssetHubJSON(w, r, http.MethodDelete, "/api/v1/poses/"+url.PathEscape(strings.TrimSpace(id)), nil, "")
+}
+
+func proxyAssetHubPoseWithRequestBody(w http.ResponseWriter, r *http.Request, method, endpoint string, maxBytes int64, defaultContentType string) {
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if err != nil {
+		Fail(w, "读取请求体失败")
+		return
+	}
+	if int64(len(bodyBytes)) > maxBytes {
+		FailWithStatus(w, http.StatusRequestEntityTooLarge, "请求体过大")
+		return
+	}
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct == "" {
+		ct = defaultContentType
+	}
+	proxyAssetHubPoseJSON(w, r, method, endpoint, bytes.NewReader(bodyBytes), ct)
+}
+
+func proxyAssetHubPoseJSON(w http.ResponseWriter, r *http.Request, method, endpoint string, body io.Reader, contentType string) {
+	user, _ := service.UserFromContext(r.Context())
+	if !service.AssetHubEnabled() {
+		FailWithStatus(w, http.StatusServiceUnavailable, "团队图库未配置")
+		return
+	}
+	resp, err := service.AssetHubRequest(r.Context(), user, method, endpoint, body, contentType)
+	if err != nil {
+		FailWithStatus(w, http.StatusBadGateway, "无法连接团队图库服务")
+		return
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		FailWithStatus(w, resp.StatusCode, readHubErrorMessage(respBytes, "团队图库请求失败"))
+		return
+	}
+	var parsed any
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		FailWithStatus(w, http.StatusBadGateway, "团队图库响应格式异常")
+		return
+	}
+	attachPoseSignedURLs(parsed, user.Username)
+	OK(w, parsed)
+}
+
+func attachPoseSignedURLs(node any, username string) {
+	switch v := node.(type) {
+	case []any:
+		for _, item := range v {
+			attachPoseSignedURLs(item, username)
+		}
+	case map[string]any:
+		if assetID, ok := v["assetId"].(string); ok && strings.TrimSpace(assetID) != "" {
+			cleanID := strings.TrimSpace(assetID)
+			v["thumbProxyUrl"] = service.SignAssetHubMediaURL(cleanID, "thumb", username, 6*time.Hour)
+			v["fileProxyUrl"] = service.SignAssetHubMediaURL(cleanID, "file", username, 6*time.Hour)
+		}
+		for _, key := range []string{"pose", "item", "items"} {
+			if child, exists := v[key]; exists {
+				attachPoseSignedURLs(child, username)
+			}
+		}
+	}
+}
+
 func proxyAssetHubWithRequestBody(w http.ResponseWriter, r *http.Request, method, endpoint string, maxBytes int64, defaultContentType string) {
 	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
 	if err != nil {

@@ -378,3 +378,129 @@ func TestAssetHubColorLookProxy(t *testing.T) {
 		t.Fatalf("expected 8 upstream calls, got %d: %v", len(capturedCalls), capturedCalls)
 	}
 }
+
+func TestAssetHubPoseProxy(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		capturedCalls  []string
+		capturedQuery  string
+		capturedHeader http.Header
+	)
+
+	mockHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		capturedCalls = append(capturedCalls, r.Method+" "+r.URL.Path)
+		capturedHeader = r.Header.Clone()
+		mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/poses":
+			mu.Lock()
+			capturedQuery = r.URL.RawQuery
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"items":[{"id":"pose-1","assetId":"a-pose-1","name":"低机位蹲姿","framing":"full_body","poseCategory":"squatting"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/poses/batch":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"items":[{"id":"pose-1","assetId":"a-pose-1","name":"批量动作1"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/poses/pose-1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"pose":{"id":"pose-1","assetId":"a-pose-1","name":"低机位蹲姿"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/poses":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"pose":{"id":"pose-2","assetId":"a-pose-2","name":"新建动作卡"}}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/poses/pose-1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"pose":{"id":"pose-1","assetId":"a-pose-1","name":"低机位蹲姿V2"}}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/poses/pose-1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockHub.Close()
+
+	prevCfg := config.Cfg
+	config.Cfg.AssetHubURL = mockHub.URL
+	config.Cfg.AssetHubToken = "pose-hub-token"
+	defer func() { config.Cfg = prevCfg }()
+
+	carol := model.AuthUser{ID: "u-carol", Username: "carol", DisplayName: "卡罗尔", Role: model.UserRoleUser}
+
+	// 1. 列表透传 7 个查询参数，过滤无关参数并附加签名缩略图地址
+	listReq := httptest.NewRequest(
+		http.MethodGet,
+		"/api/v1/asset-hub/poses?keyword=squat&framing=full_body&poseCategory=squatting&cameraAngle=low_angle&focusTarget=footwear&assetId=a-pose-1&limit=20&ignored=foo",
+		nil,
+	)
+	listReq = listReq.WithContext(service.WithUser(listReq.Context(), carol))
+	listRec := httptest.NewRecorder()
+	AssetHubPoses(listRec, listReq)
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), "pose-1") || !strings.Contains(listRec.Body.String(), "thumbProxyUrl") {
+		t.Fatalf("list poses failed: code=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+	mu.Lock()
+	for _, expected := range []string{"keyword=squat", "framing=full_body", "poseCategory=squatting", "cameraAngle=low_angle", "focusTarget=footwear", "assetId=a-pose-1", "limit=20"} {
+		if !strings.Contains(capturedQuery, expected) {
+			t.Fatalf("missing query param %q in %q", expected, capturedQuery)
+		}
+	}
+	if strings.Contains(capturedQuery, "ignored=") {
+		t.Fatalf("unexpected ignored query param in %q", capturedQuery)
+	}
+	if capturedHeader.Get("X-Hub-Token") != "pose-hub-token" || capturedHeader.Get("X-Hub-Act-As-Username") != "carol" {
+		t.Fatalf("missing hub auth headers: token=%q actAs=%q", capturedHeader.Get("X-Hub-Token"), capturedHeader.Get("X-Hub-Act-As-Username"))
+	}
+	mu.Unlock()
+
+	// 2. 批量导入/更新
+	batchReq := httptest.NewRequest(http.MethodPost, "/api/v1/asset-hub/poses/batch", strings.NewReader(`{"items":[{"assetId":"a-pose-1"}]}`))
+	batchReq = batchReq.WithContext(service.WithUser(batchReq.Context(), carol))
+	batchRec := httptest.NewRecorder()
+	AssetHubPoseBatch(batchRec, batchReq)
+	if batchRec.Code != http.StatusOK || !strings.Contains(batchRec.Body.String(), "批量动作1") {
+		t.Fatalf("batch poses failed: code=%d body=%s", batchRec.Code, batchRec.Body.String())
+	}
+
+	// 3. 详情
+	detReq := httptest.NewRequest(http.MethodGet, "/api/v1/asset-hub/poses/pose-1", nil)
+	detReq = detReq.WithContext(service.WithUser(detReq.Context(), carol))
+	detRec := httptest.NewRecorder()
+	AssetHubPoseDetail(detRec, detReq, "pose-1")
+	if detRec.Code != http.StatusOK || !strings.Contains(detRec.Body.String(), "pose-1") {
+		t.Fatalf("pose detail failed: code=%d body=%s", detRec.Code, detRec.Body.String())
+	}
+
+	// 4. 创建
+	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/asset-hub/poses", strings.NewReader(`{"name":"新建动作卡"}`))
+	createReq = createReq.WithContext(service.WithUser(createReq.Context(), carol))
+	createRec := httptest.NewRecorder()
+	AssetHubPoseCreate(createRec, createReq)
+	if createRec.Code != http.StatusOK || !strings.Contains(createRec.Body.String(), "pose-2") {
+		t.Fatalf("create pose failed: code=%d body=%s", createRec.Code, createRec.Body.String())
+	}
+
+	// 5. 更新
+	updReq := httptest.NewRequest(http.MethodPatch, "/api/v1/asset-hub/poses/pose-1", strings.NewReader(`{"name":"低机位蹲姿V2"}`))
+	updReq = updReq.WithContext(service.WithUser(updReq.Context(), carol))
+	updRec := httptest.NewRecorder()
+	AssetHubPoseUpdate(updRec, updReq, "pose-1")
+	if updRec.Code != http.StatusOK || !strings.Contains(updRec.Body.String(), "低机位蹲姿V2") {
+		t.Fatalf("update pose failed: code=%d body=%s", updRec.Code, updRec.Body.String())
+	}
+
+	// 6. 删除
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/asset-hub/poses/pose-1", nil)
+	delReq = delReq.WithContext(service.WithUser(delReq.Context(), carol))
+	delRec := httptest.NewRecorder()
+	AssetHubPoseDelete(delRec, delReq, "pose-1")
+	if delRec.Code != http.StatusOK || !strings.Contains(delRec.Body.String(), "true") {
+		t.Fatalf("delete pose failed: code=%d body=%s", delRec.Code, delRec.Body.String())
+	}
+
+	if len(capturedCalls) != 6 {
+		t.Fatalf("expected 6 upstream pose calls, got %d: %v", len(capturedCalls), capturedCalls)
+	}
+}

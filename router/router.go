@@ -214,6 +214,18 @@ func New() *gin.Engine {
 	v1.DELETE("/asset-hub/color-looks/:id", func(c *gin.Context) {
 		handler.AssetHubColorLookDelete(c.Writer, c.Request, c.Param("id"))
 	})
+	v1.GET("/asset-hub/poses", gin.WrapF(handler.AssetHubPoses))
+	v1.POST("/asset-hub/poses/batch", gin.WrapF(handler.AssetHubPoseBatch))
+	v1.POST("/asset-hub/poses", gin.WrapF(handler.AssetHubPoseCreate))
+	v1.GET("/asset-hub/poses/:id", func(c *gin.Context) {
+		handler.AssetHubPoseDetail(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.PATCH("/asset-hub/poses/:id", func(c *gin.Context) {
+		handler.AssetHubPoseUpdate(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.DELETE("/asset-hub/poses/:id", func(c *gin.Context) {
+		handler.AssetHubPoseDelete(c.Writer, c.Request, c.Param("id"))
+	})
 	api.GET("/proxy-image", gin.WrapF(handler.ProxyImage))
 	api.GET("/prompts", middleware.OptionalAuth, gin.WrapF(handler.Prompts))
 	api.GET("/agent-skills", gin.WrapF(handler.AgentSkills))

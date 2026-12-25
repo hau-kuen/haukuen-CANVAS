@@ -538,6 +538,7 @@ func pollGrsaiDrawResult(request *http.Request, channel model.ModelChannel, task
 	pollURL := service.BuildModelChannelURL(channel, grsaiNanoBananaResultPath)
 	reqPayload, _ := json.Marshal(map[string]string{"id": taskID})
 
+	transientFailures := 0
 	for attempt := 0; attempt < 300; attempt++ {
 		if attempt > 0 {
 			select {
@@ -556,10 +557,26 @@ func pollGrsaiDrawResult(request *http.Request, channel model.ModelChannel, task
 
 		resp, err := service.HTTPClientForChannel(channel).Do(pollReq)
 		if err != nil {
+			if request.Context().Err() != nil {
+				return nil, request.Context().Err().Error()
+			}
+			transientFailures++
+			if transientFailures <= 3 {
+				continue
+			}
 			return nil, err.Error()
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		_ = resp.Body.Close()
+
+		if resp.StatusCode >= http.StatusInternalServerError {
+			transientFailures++
+			if transientFailures <= 3 {
+				continue
+			}
+			return nil, readUpstreamAIErrorMessage(body, resp.StatusCode)
+		}
+		transientFailures = 0
 
 		if resp.StatusCode >= http.StatusBadRequest {
 			return nil, readUpstreamAIErrorMessage(body, resp.StatusCode)
@@ -649,10 +666,10 @@ func writeGrsaiImageSuccess(w http.ResponseWriter, statusCode int, imageURLs []s
 
 	var converted map[string]any
 	if logContext.Endpoint == "/chat/completions" {
-		mdLines := make([]string, 0, len(imageURLs))
+		// 注意：前端 parseChatImagesPayload 会同时提取 message.images 与 message.content 中的 markdown 图片且不去重，
+		// 因此仅写入 message.images、保持 content 为空，避免 /image 生图工作区同一张图被重复解析出 2 张。
 		chatImages := make([]map[string]any, 0, len(imageURLs))
 		for _, u := range imageURLs {
-			mdLines = append(mdLines, fmt.Sprintf("![image](%s)", u))
 			chatImages = append(chatImages, map[string]any{
 				"type":      "image_url",
 				"image_url": map[string]any{"url": u},
@@ -669,7 +686,7 @@ func writeGrsaiImageSuccess(w http.ResponseWriter, statusCode int, imageURLs []s
 					"index": 0,
 					"message": map[string]any{
 						"role":    "assistant",
-						"content": strings.Join(mdLines, "\n"),
+						"content": "",
 						"images":  chatImages,
 					},
 					"finish_reason": "stop",

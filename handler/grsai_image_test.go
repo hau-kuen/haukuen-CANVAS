@@ -185,6 +185,25 @@ func TestCopyGrsaiImageResponse_PollSuccessAndFailure(t *testing.T) {
 	if err != nil || len(urls) != 1 || urls[0] != "https://cdn.example.com/4k-output.png" {
 		t.Fatalf("canvas imageURLsFromAIResponse failed: urls=%v err=%v", urls, err)
 	}
+	// 验证 /chat/completions 返回不会在 content 里重复写 markdown 图片，避免前端 parseChatImagesPayload 产出重复图
+	var chatPayload struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+				Images  []struct {
+					ImageURL struct {
+						URL string `json:"url"`
+					} `json:"image_url"`
+				} `json:"images"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &chatPayload); err != nil {
+		t.Fatalf("unmarshal chat payload failed: %v", err)
+	}
+	if len(chatPayload.Choices) != 1 || chatPayload.Choices[0].Message.Content != "" || len(chatPayload.Choices[0].Message.Images) != 1 {
+		t.Fatalf("unexpected chat choices format (must avoid duplicate images): %s", rec.Body.String())
+	}
 
 	// 验证上游返回 insufficient credits 时触发退费与中文提示
 	errResp := &http.Response{

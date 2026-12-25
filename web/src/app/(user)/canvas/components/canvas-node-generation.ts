@@ -1,4 +1,5 @@
 import type { ChatCompletionMessage } from "@/services/api/image";
+import { renderColorLookSwatchDataUrl } from "@/lib/color-look/cube-lut";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { seedanceReferenceLabel } from "@/lib/seedance-video";
 import type { ReferenceImage } from "@/types/image";
@@ -6,7 +7,7 @@ import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { VideoElementItem, VideoElementReference, VideoMultiPromptItem } from "@/stores/use-config-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "../types";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
-import { getGenerationResourceNodes } from "../utils/canvas-resource-references";
+import { formatColorLookNodePrompt, getGenerationResourceNodes } from "../utils/canvas-resource-references";
 
 export type NodeGenerationContext = {
     prompt: string;
@@ -28,6 +29,7 @@ export type NodeGenerationInput = {
     type: "text" | "image" | "video" | "audio";
     title: string;
     text?: string;
+    extraReferenceImage?: ReferenceImage;
     image?: ReferenceImage;
     video?: ReferenceVideo;
     audio?: ReferenceAudio;
@@ -46,7 +48,10 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
             .map((input) => input.text)
             .filter(Boolean)
             .join("\n\n");
-    const referenceImages = inputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image));
+    const referenceImages = [
+        ...inputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image)),
+        ...inputs.filter((input) => !advanced.textNodeIds.has(input.nodeId)).map((input) => input.extraReferenceImage).filter((image): image is ReferenceImage => Boolean(image)),
+    ];
     const referenceVideos = inputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.video).filter((video): video is ReferenceVideo => Boolean(video));
     const referenceAudios = inputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.audio).filter((audio): audio is ReferenceAudio => Boolean(audio));
     const frameReferences = readFrameReferences(sourceNode, inputs);
@@ -100,7 +105,10 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
 
     nextPrompt += prompt.slice(lastIndex);
     if (textBlocks.length) nextPrompt = `${nextPrompt.trim()}\n\n${textBlocks.join("\n\n")}`;
-    const referenceImages = selectedInputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image));
+    const referenceImages = [
+        ...selectedInputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image)),
+        ...selectedInputs.filter((input) => !advanced.textNodeIds.has(input.nodeId)).map((input) => input.extraReferenceImage).filter((image): image is ReferenceImage => Boolean(image)),
+    ];
     const referenceVideos = selectedInputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.video).filter((video): video is ReferenceVideo => Boolean(video));
     const referenceAudios = selectedInputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.audio).filter((audio): audio is ReferenceAudio => Boolean(audio));
     const frameReferences = readFrameReferences(sourceNode, inputs);
@@ -192,6 +200,26 @@ function inputToElementReference(input: NodeGenerationInput | undefined): VideoE
 
 export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationInput[] {
     return getGenerationResourceNodes(nodeId, nodes, connections).flatMap((node): NodeGenerationInput[] => {
+        if (node.type === CanvasNodeType.ColorLook) {
+            const text = formatColorLookNodePrompt(node);
+            if (!text) return [];
+            let extraReferenceImage: ReferenceImage | undefined;
+            const meta = node.metadata;
+            if (meta?.attachSwatchReference === true && Array.isArray(meta.palette) && meta.palette.length && typeof document !== "undefined") {
+                try {
+                    const dataUrl = renderColorLookSwatchDataUrl(meta.palette, meta.name || node.title);
+                    extraReferenceImage = {
+                        id: `${node.id}:swatch`,
+                        name: `${meta.name || node.title || "色调卡"}-色盘.png`,
+                        type: "image/png",
+                        dataUrl,
+                    };
+                } catch {
+                    // 无 DOM 环境时仅注入文本光影语义
+                }
+            }
+            return [{ nodeId: node.id, type: "text" as const, title: node.title, text, ...(extraReferenceImage ? { extraReferenceImage } : {}) }];
+        }
         const image = readReferenceImage(node);
         if (image) return [{ nodeId: node.id, type: "image" as const, title: node.title, image }];
         const video = readReferenceVideo(node);
@@ -232,6 +260,7 @@ export async function hydrateNodeGenerationContext(context: NodeGenerationContex
 }
 
 function readNodeTextInput(node: CanvasNodeData) {
+    if (node.type === CanvasNodeType.ColorLook) return formatColorLookNodePrompt(node);
     if (node.type === CanvasNodeType.Text) return node.metadata?.content || node.metadata?.prompt || "";
     return node.metadata?.prompt || "";
 }
@@ -244,7 +273,7 @@ function generationLabel(type: NodeGenerationInput["type"], index: number) {
 }
 
 function readReferenceImage(node: CanvasNodeData): ReferenceImage | null {
-    if (!isCanvasImageNodeType(node.type) || !node.metadata?.content) return null;
+    if ((!isCanvasImageNodeType(node.type) && node.type !== CanvasNodeType.ColorGrading) || !node.metadata?.content) return null;
     return {
         id: node.id,
         name: `image-${node.id}.png`,

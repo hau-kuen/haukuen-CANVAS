@@ -1,4 +1,4 @@
-import type { AssetHubItem } from "@/services/api/asset-hub";
+import type { AssetHubItem, ColorLookItem } from "@/services/api/asset-hub";
 import type { CanvasNodeData } from "../types";
 import { isCanvasImageNodeType } from "./canvas-panorama";
 
@@ -6,11 +6,19 @@ import { isCanvasImageNodeType } from "./canvas-panorama";
 export const ASSET_HUB_DRAG_MIME = "application/x-lan-asset-hub-items";
 /** 无限画布 → 图库 跨窗口拖拽标准载荷 MIME */
 export const CANVAS_ASSET_DRAG_MIME = "application/x-infinite-canvas-assets";
+/** 图库 Color Look（色调资产卡）→ 无限画布 跨窗口拖拽标准载荷 MIME */
+export const ASSET_HUB_COLOR_LOOK_DRAG_MIME = "application/x-lan-asset-hub-color-look";
 
 export type AssetHubDragPayload = {
     items: AssetHubItem[];
     folderId?: string;
     hubUrl?: string;
+};
+
+export type AssetHubColorLookDragPayload = {
+    items: ColorLookItem[];
+    hubUrl?: string;
+    source?: "lan-asset-hub" | "local";
 };
 
 export type CanvasDragExportItem = {
@@ -259,4 +267,68 @@ export function writeCanvasNodesDragPayload(
         ? `拖出 ${items.length} 张画布图片到图库`
         : `拖到图库：${first.name.length > 18 ? `${first.name.slice(0, 18)}...` : first.name}`;
     attachDragBadge(dt, items.length, label);
+}
+
+export function hasAssetHubColorLookDragPayload(dt: DataTransfer | null | undefined): boolean {
+    if (!dt) return false;
+    return Array.from(dt.types ?? []).includes(ASSET_HUB_COLOR_LOOK_DRAG_MIME);
+}
+
+export function extractAssetHubColorLookDragPayload(dt: DataTransfer | null | undefined): AssetHubColorLookDragPayload | null {
+    if (!dt) return null;
+    try {
+        const raw = dt.getData(ASSET_HUB_COLOR_LOOK_DRAG_MIME);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as {
+            source?: "lan-asset-hub" | "local";
+            hubUrl?: string;
+            look?: ColorLookItem;
+            item?: ColorLookItem;
+            items?: ColorLookItem[];
+        };
+        const rawList = Array.isArray(parsed?.items)
+            ? parsed.items
+            : parsed?.look
+                ? [parsed.look]
+                : parsed?.item
+                    ? [parsed.item]
+                    : [];
+        const items = rawList.filter((item): item is ColorLookItem => Boolean(item && typeof item.id === "string" && item.id.trim()));
+        if (!items.length) return null;
+        return {
+            items,
+            ...(typeof parsed.hubUrl === "string" && parsed.hubUrl ? { hubUrl: parsed.hubUrl } : {}),
+            ...(parsed.source ? { source: parsed.source } : {}),
+        };
+    } catch {
+        return null;
+    }
+}
+
+export function writeAssetHubColorLookDragPayload(
+    dt: DataTransfer,
+    items: ColorLookItem | ColorLookItem[],
+    options?: { hubUrl?: string; source?: "lan-asset-hub" | "local" },
+) {
+    const list = (Array.isArray(items) ? items : [items]).filter((item) => Boolean(item?.id));
+    if (!list.length) return;
+    dt.effectAllowed = "copy";
+    dt.setData(
+        ASSET_HUB_COLOR_LOOK_DRAG_MIME,
+        JSON.stringify({
+            source: options?.source ?? "lan-asset-hub",
+            version: 1,
+            ...(options?.hubUrl ? { hubUrl: options.hubUrl.replace(/\/+$/, "") } : {}),
+            items: list,
+        }),
+    );
+    if (typeof document !== "undefined") {
+        const first = list[0];
+        const title = list.length > 1
+            ? `拖入 ${list.length} 张色调卡`
+            : first.name.length > 20
+                ? `${first.name.slice(0, 20)}...`
+                : first.name;
+        attachDragBadge(dt, list.length, title);
+    }
 }

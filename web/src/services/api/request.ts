@@ -52,7 +52,7 @@ export async function apiPostForm<T>(url: string, body: FormData, token?: string
     });
 }
 
-export async function apiPatch<T>(url: string, body?: unknown, token?: string) {
+export async function apiPatch<T>(url: string, body?: unknown, token?: string, signal?: AbortSignal) {
     return apiRequest<T>({
         url,
         method: "PATCH",
@@ -61,18 +61,33 @@ export async function apiPatch<T>(url: string, body?: unknown, token?: string) {
             "Content-Type": "application/json",
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
+        signal,
     });
 }
 
-export async function apiDelete<T>(url: string, token?: string) {
+export async function apiPut<T>(url: string, body?: unknown, token?: string, contentType = "application/json", signal?: AbortSignal) {
+    return apiRequest<T>({
+        url,
+        method: "PUT",
+        data: body ?? {},
+        headers: {
+            "Content-Type": contentType,
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        signal,
+    });
+}
+
+export async function apiDelete<T>(url: string, token?: string, signal?: AbortSignal) {
     return apiRequest<T>({
         url,
         method: "DELETE",
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        signal,
     });
 }
 
-async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "PATCH" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string> }) {
+async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; params?: ApiParams; data?: unknown; headers?: Record<string, string>; signal?: AbortSignal }) {
     let response;
     try {
         response = await axios.request<ApiResponse<T>>({
@@ -82,9 +97,13 @@ async function apiRequest<T>(config: { url: string; method: "GET" | "POST" | "PA
             paramsSerializer: { serialize: (params) => serializeApiParams(params as ApiParams).toString() },
             data: config.data,
             headers: config.headers,
+            signal: config.signal,
             validateStatus: () => true,
         });
-    } catch {
+    } catch (error) {
+        if (axios.isCancel(error) || (error instanceof Error && error.name === "CanceledError")) {
+            throw error;
+        }
         throw new Error("接口连接失败，请确认后端服务已启动");
     }
 

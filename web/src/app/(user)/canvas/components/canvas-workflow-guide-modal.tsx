@@ -2,11 +2,13 @@
 
 import { App, Button, Modal, Tabs, Tag } from "antd";
 import { BookOpen, Brain, Bug, CheckCircle2, Copy, LayoutTemplate, Palette, Scissors, ShieldCheck, Sparkles, Wand2 } from "lucide-react";
+import { EDITORIAL_WORKFLOW_PRESETS, type EditorialWorkflowPresetId } from "../utils/canvas-visual-campaign";
 
 type CanvasWorkflowGuideModalProps = {
     open: boolean;
     onClose: () => void;
     onApplyCampaignTemplate?: () => void;
+    onInsertEditorialPreset?: (presetId: EditorialWorkflowPresetId) => void;
     onOpenMemoryBrand?: () => void;
     onOpenBugReport?: () => void;
     onFillAgentPrompt?: (prompt: string) => void;
@@ -117,6 +119,7 @@ export function CanvasWorkflowGuideModal({
     open,
     onClose,
     onApplyCampaignTemplate,
+    onInsertEditorialPreset,
     onOpenMemoryBrand,
     onOpenBugReport,
     onFillAgentPrompt,
@@ -257,6 +260,19 @@ export function CanvasWorkflowGuideModal({
                                             一键生成 Campaign 模板
                                         </Button>
                                     ) : null}
+                                    {onInsertEditorialPreset ? EDITORIAL_WORKFLOW_PRESETS.map((preset) => (
+                                        <Button
+                                            key={preset.id}
+                                            size="small"
+                                            icon={<Palette className="size-3.5" />}
+                                            onClick={() => {
+                                                onInsertEditorialPreset(preset.id);
+                                                onClose();
+                                            }}
+                                        >
+                                            {preset.title}
+                                        </Button>
+                                    )) : null}
                                     {onOpenMemoryBrand ? (
                                         <Button
                                             size="small"

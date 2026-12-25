@@ -1,11 +1,11 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Camera, Copy, Crop, FileText, LayoutGrid, Lock, LockOpen, Maximize2, Paintbrush, Sparkles, Upload, ZoomIn } from "lucide-react";
+import { Camera, Copy, Crop, FileText, LayoutGrid, Lock, LockOpen, Maximize2, Paintbrush, Palette, SlidersHorizontal, Sparkles, Upload, WandSparkles, ZoomIn } from "lucide-react";
 
 import type { CanvasNodeData } from "../types";
 
-export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view";
+export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "lutGrade" | "extractColorLook" | "visualCampaign" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view";
 export type ImageQuickToolId = "info" | "delete" | "saveAsset" | "download" | "edit" | "tag" | ImageNodeActionToolId;
 
 export type ImageToolHandlers = {
@@ -20,6 +20,9 @@ export type ImageToolHandlers = {
     onViewImage: (node: CanvasNodeData) => void;
     onCopyPrompt: (node: CanvasNodeData) => void;
     onReversePrompt: (node: CanvasNodeData) => void;
+    onLutGrade?: (node: CanvasNodeData) => void;
+    onExtractColorLook?: (node: CanvasNodeData) => void;
+    onVisualCampaign?: (node: CanvasNodeData) => void;
 };
 
 export type ImageToolDefinition = {
@@ -38,12 +41,39 @@ export type ImageQuickToolsConfig = {
     showLabels: boolean;
 };
 
-export const IMAGE_QUICK_TOOLS_STORAGE_KEY = "canvas-image-quick-tools-v7";
+export const IMAGE_QUICK_TOOLS_STORAGE_KEY = "canvas-image-quick-tools-v8";
 export const PANORAMA_QUICK_TOOLS_STORAGE_KEY = "canvas-panorama-quick-tools-v1";
 
 const defaultBaseToolIds: ImageQuickToolId[] = ["info", "delete", "tag", "saveAsset", "download"];
 
 export const imageToolDefinitions: ImageToolDefinition[] = [
+    {
+        id: "lutGrade",
+        defaultVisible: true,
+        panelLabel: "LUT 调色",
+        label: "LUT 调色",
+        title: "打开商业 3D .cube LUT 非破坏性实时调色工作台",
+        icon: () => <SlidersHorizontal className="size-4" />,
+        run: (node, handlers) => handlers.onLutGrade?.(node),
+    },
+    {
+        id: "extractColorLook",
+        defaultVisible: true,
+        panelLabel: "提取色调卡",
+        label: "提取色调卡",
+        title: "秒级提取 5 色色盘与 OKLab 33³ .cube LUT，生成双端挂载 Color Look 卡片",
+        icon: () => <Palette className="size-4" />,
+        run: (node, handlers) => handlers.onExtractColorLook?.(node),
+    },
+    {
+        id: "visualCampaign",
+        defaultVisible: true,
+        panelLabel: "拆解延展",
+        label: "拆解延展",
+        title: "视觉基因拆解 & 一键铺出多镜位 Campaign 延展与统一 LUT 调色流",
+        icon: () => <WandSparkles className="size-4" />,
+        run: (node, handlers) => handlers.onVisualCampaign?.(node),
+    },
     {
         id: "copyPrompt",
         defaultVisible: true,
@@ -146,7 +176,7 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
     },
 ];
 
-export const defaultImageQuickToolIds: ImageQuickToolId[] = ["tag", "saveAsset", "split", "maskEdit", "crop", "download", "view"];
+export const defaultImageQuickToolIds: ImageQuickToolId[] = ["tag", "saveAsset", "lutGrade", "extractColorLook", "visualCampaign", "split", "maskEdit", "crop", "download", "view"];
 export const defaultPanoramaQuickToolIds: ImageQuickToolId[] = defaultImageQuickToolIds.filter((id) => id !== "replace");
 
 export function buildImageToolbarTools(node: CanvasNodeData, handlers: ImageToolHandlers) {

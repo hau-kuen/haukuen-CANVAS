@@ -1,4 +1,5 @@
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
+import { formatColorLookUpstreamPrompt } from "@/lib/color-look/cube-lut";
 import { seedanceReferenceLabel } from "@/lib/seedance-video";
 import { CanvasNodeType, type CanvasAssistantReference, type CanvasConnection, type CanvasNodeData } from "../types";
 import { isCanvasImageNodeType } from "./canvas-panorama";
@@ -17,14 +18,32 @@ export type CanvasResourceReference = {
     active: boolean;
 };
 
+export function formatColorLookNodePrompt(node: CanvasNodeData): string {
+    const meta = node.metadata;
+    if (!meta) return "";
+    return formatColorLookUpstreamPrompt({
+        name: meta.name || node.title || "色调卡",
+        promptFragment: meta.promptFragment || "",
+        recommendedLighting: meta.recommendedLighting,
+        lightingKeywords: meta.lightingKeywords,
+        palette: meta.palette,
+    });
+}
+
 export function assistantReferenceContentFromNode(node: CanvasNodeData): Partial<CanvasAssistantReference> | null {
     const content = node.metadata?.content;
+    if (node.type === CanvasNodeType.ColorLook) {
+        const text = formatColorLookNodePrompt(node);
+        return text ? { text } : null;
+    }
     if (node.type === CanvasNodeType.Text) {
         const text = content || node.metadata?.prompt;
         return text ? { text } : null;
     }
     if (!content) return null;
-    if (isCanvasImageNodeType(node.type)) return { dataUrl: content, url: undefined, storageKey: node.metadata!.storageKey, mimeType: node.metadata!.mimeType };
+    if (isCanvasImageNodeType(node.type) || node.type === CanvasNodeType.ColorGrading) {
+        return { dataUrl: content, url: undefined, storageKey: node.metadata!.storageKey, mimeType: node.metadata!.mimeType };
+    }
     if (node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) return { dataUrl: undefined, url: content, storageKey: node.metadata!.storageKey, mimeType: node.metadata!.mimeType };
     return null;
 }
@@ -90,7 +109,11 @@ function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
                 title: node.title || label,
                 previewUrl: node.metadata?.content,
                 previewSource: `${node.metadata?.primaryImageId || ""}:${node.metadata?.imageTaskResultId || ""}:${node.metadata?.storageKey || node.metadata?.content || ""}`,
-                text: node.type === CanvasNodeType.Text ? node.metadata?.content || node.metadata?.prompt : undefined,
+                text: node.type === CanvasNodeType.ColorLook
+                    ? formatColorLookNodePrompt(node)
+                    : node.type === CanvasNodeType.Text
+                        ? node.metadata?.content || node.metadata?.prompt
+                        : undefined,
                 active,
             },
         ];
@@ -109,9 +132,10 @@ export function isCanvasReferenceNode(node: CanvasNodeData) {
 }
 
 function resourceKind(node: CanvasNodeData): CanvasResourceKind | null {
-    if (isCanvasImageNodeType(node.type) && node.metadata?.content) return "image";
+    if ((isCanvasImageNodeType(node.type) || node.type === CanvasNodeType.ColorGrading) && node.metadata?.content) return "image";
     if (node.type === CanvasNodeType.Video && node.metadata?.content) return "video";
     if (node.type === CanvasNodeType.Audio && node.metadata?.content) return "audio";
+    if (node.type === CanvasNodeType.ColorLook) return "text";
     if (node.type === CanvasNodeType.Text && (node.metadata?.content || node.metadata?.prompt)) return "text";
     return null;
 }

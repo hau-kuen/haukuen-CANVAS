@@ -18,6 +18,8 @@ export enum CanvasNodeType {
     Audio = "audio",
     Director = "director",
     Group = "group",
+    ColorLook = "color_look",
+    ColorGrading = "color_grading",
 }
 
 export type CanvasNodeStatus = "idle" | "success" | "loading" | "stopping" | "stopped" | "error";
@@ -178,6 +180,36 @@ export type CanvasNodeMetadata = {
         model?: string;
         inspectedAt: string;
     };
+    // Color Look 色调资产卡节点字段
+    lookId?: string;
+    source?: "hub" | "local";
+    name?: string;
+    category?: string;
+    description?: string;
+    palette?: import("@/lib/color-look/cube-lut").ColorLookPaletteEntry[];
+    promptFragment?: string;
+    recommendedLighting?: string;
+    lightingKeywords?: string;
+    lutSize?: number;
+    lutSource?: import("@/lib/color-look/cube-lut").ColorLookLutSource;
+    lutSha256?: string;
+    cubeText?: string;
+    sourceAssetId?: string | null;
+    sourceAssetName?: string;
+    sourceStorageKey?: string;
+    defaultIntensity?: number;
+    defaultSkinProtection?: number;
+    defaultSubjectProtection?: number;
+    attachSwatchReference?: boolean;
+    tags?: string[];
+    // Color Grading 非破坏性 LUT 调色节点字段
+    selectedLookId?: string;
+    selectedLookSource?: "hub" | "local";
+    intensity?: number;
+    skinProtection?: number;
+    subjectProtection?: number;
+    isSubjectMask?: boolean;
+    background?: string;
 };
 
 export type CanvasDirectorPanorama = {

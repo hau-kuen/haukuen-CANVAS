@@ -1,33 +1,40 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useParams } from "next/navigation";
-import { Empty, Input, Pagination, Select, Spin, TreeSelect } from "antd";
+import { App, Empty, Input, Pagination, Select, Spin, TreeSelect } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, ChevronRight, Clapperboard, ExternalLink, Eye, FileText, Group, Image as ImageIcon, Music2, Plus, RefreshCw, Search, Settings2, Type, Video } from "lucide-react";
+import { BookOpen, ChevronRight, Clapperboard, ExternalLink, Eye, FileText, Group, Image as ImageIcon, LoaderCircle, Music2, Palette, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Sparkles, Sun, Type, Upload, Video } from "lucide-react";
 import { motion } from "motion/react";
 
 import { AssetFormModal } from "@/components/assets/asset-form-modal";
 import { PromptDetailDialog } from "@/components/prompts/prompt-detail-dialog";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
+import { parseCubeLut, serializeCubeLut } from "@/lib/color-look/cube-lut";
 import { cn } from "@/lib/utils";
 import { fetchAssetLibrary, type AssetLibraryItem } from "@/services/api/assets";
 import {
+    createAssetHubColorLook,
     ensureAssetHubStatus,
+    extractAssetHubColorLook,
     fetchAssetHubAssets,
+    fetchAssetHubColorLooks,
     fetchAssetHubFolders,
     fetchAssetHubTags,
     getCachedAssetHubStatus,
     subscribeAssetHubStatus,
     type AssetHubFolderNode,
     type AssetHubItem,
+    type ColorLookItem,
 } from "@/services/api/asset-hub";
 import { fetchPrompts, type Prompt } from "@/services/api/prompts";
 import { fetchTeamAssets, TEAM_ASSET_BUCKET_OPTIONS, type TeamAsset } from "@/services/api/team-assets";
-import { writeAssetHubSidebarDragPayload } from "../utils/asset-hub-drag";
+import { writeAssetHubColorLookDragPayload, writeAssetHubSidebarDragPayload } from "../utils/asset-hub-drag";
+import { EDITORIAL_WORKFLOW_PRESETS, type EditorialWorkflowPresetId } from "../utils/canvas-visual-campaign";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
+import { useColorLookStore } from "@/stores/use-color-look-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -57,6 +64,8 @@ type Props = {
     onAssetDragEnd: () => void;
     onInsertAsset: (payload: InsertAssetPayload) => void;
     onInsertHubAsset?: (item: AssetHubItem) => void;
+    onInsertColorLook?: (item: ColorLookItem, source: "hub" | "local", cubeText?: string) => void;
+    onInsertEditorialPreset?: (presetId: EditorialWorkflowPresetId) => void;
 };
 
 const NODE_TYPE_ICON = {
@@ -68,6 +77,8 @@ const NODE_TYPE_ICON = {
     [CanvasNodeType.Config]: Settings2,
     [CanvasNodeType.Director]: Clapperboard,
     [CanvasNodeType.Group]: Group,
+    [CanvasNodeType.ColorLook]: Palette,
+    [CanvasNodeType.ColorGrading]: SlidersHorizontal,
 };
 
 const NODE_TYPE_LABEL = {
@@ -79,6 +90,8 @@ const NODE_TYPE_LABEL = {
     [CanvasNodeType.Config]: "生成配置",
     [CanvasNodeType.Director]: "导演台",
     [CanvasNodeType.Group]: "组",
+    [CanvasNodeType.ColorLook]: "色调卡",
+    [CanvasNodeType.ColorGrading]: "LUT 调色",
 };
 
 const NODE_FILTER_OPTIONS = [
@@ -90,6 +103,8 @@ const NODE_FILTER_OPTIONS = [
     { label: "视频", value: CanvasNodeType.Video },
     { label: "音频", value: CanvasNodeType.Audio },
     { label: "导演台", value: CanvasNodeType.Director },
+    { label: "色调卡", value: CanvasNodeType.ColorLook },
+    { label: "LUT 调色", value: CanvasNodeType.ColorGrading },
     { label: "组", value: CanvasNodeType.Group },
 ];
 
@@ -107,7 +122,7 @@ const STATUS_COLOR: Record<string, string> = {
     error: "#ef4444",
 };
 
-export function CanvasSidePanel({ nodes, selectedNodeIds, open, width, onWidthChange, onFocusNode, onAssetDragStart, onAssetDragEnd, onInsertAsset, onInsertHubAsset }: Props) {
+export function CanvasSidePanel({ nodes, selectedNodeIds, open, width, onWidthChange, onFocusNode, onAssetDragStart, onAssetDragEnd, onInsertAsset, onInsertHubAsset, onInsertColorLook, onInsertEditorialPreset }: Props) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [tab, setTab] = useState<PanelTab>("canvas");
     const [mounted, setMounted] = useState(open);
@@ -168,9 +183,9 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, open, width, onWidthCh
                 </div>
                 <div className="mt-2 min-h-0 flex-1 overflow-hidden">
                     {tab === "canvas" ? (
-                        <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} theme={theme} />
+                        <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} theme={theme} onInsertEditorialPreset={onInsertEditorialPreset} />
                     ) : tab === "assets" ? (
-                        <CanvasAssetsTab theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} onInsertAsset={onInsertAsset} onInsertHubAsset={onInsertHubAsset} />
+                        <CanvasAssetsTab theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} onInsertAsset={onInsertAsset} onInsertHubAsset={onInsertHubAsset} onInsertColorLook={onInsertColorLook} />
                     ) : (
                         <CanvasPromptsTab theme={theme} onInsert={onInsertAsset} />
                     )}
@@ -190,7 +205,7 @@ function PanelTabButton({ label, active, theme, onClick }: { label: string; acti
     );
 }
 
-function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; theme: CanvasTheme }) {
+function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme, onInsertEditorialPreset }: { nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; theme: CanvasTheme; onInsertEditorialPreset?: (presetId: EditorialWorkflowPresetId) => void }) {
     const projectId = useParams<{ id: string }>().id;
     const [keyword, setKeyword] = useState("");
     const [typeFilter, setTypeFilter] = useState<string>("all");
@@ -290,6 +305,29 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes:
                     <div className="pt-16 text-center text-sm opacity-40">{nodes.length ? "无匹配节点" : "画布暂无节点"}</div>
                 )}
             </div>
+            {onInsertEditorialPreset ? (
+                <div className="shrink-0 border-t px-3 py-2" style={{ borderColor: theme.toolbar.border }}>
+                    <div className="mb-1.5 flex items-center gap-1 text-[11px] font-medium opacity-70">
+                        <Sparkles className="size-3" />
+                        <span>先锋美学 / 统色工作流模板</span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5">
+                        {EDITORIAL_WORKFLOW_PRESETS.map((preset) => (
+                            <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => onInsertEditorialPreset(preset.id)}
+                                title={preset.description}
+                                className="flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left text-xs transition hover:bg-black/5 dark:hover:bg-white/10"
+                                style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                            >
+                                <span className="truncate font-medium">{preset.title}</span>
+                                <Plus className="size-3.5 shrink-0 opacity-65" />
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            ) : null}
         </div>
     );
 }
@@ -300,12 +338,14 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({
     onAssetDragEnd,
     onInsertAsset,
     onInsertHubAsset,
+    onInsertColorLook,
 }: {
     theme: CanvasTheme;
     onAssetDragStart: (payload: InsertAssetPayload) => void;
     onAssetDragEnd: () => void;
     onInsertAsset: (payload: InsertAssetPayload) => void;
     onInsertHubAsset?: (item: AssetHubItem) => void;
+    onInsertColorLook?: (item: ColorLookItem, source: "hub" | "local", cubeText?: string) => void;
 }) {
     const token = useUserStore((state) => state.token);
     const hubStatus = useSyncExternalStore(subscribeAssetHubStatus, getCachedAssetHubStatus, getCachedAssetHubStatus);
@@ -338,7 +378,7 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({
                 <AssetSourceTab label="公共库" active={source === "library"} theme={theme} onClick={() => setSource("library")} />
             </div>
             {source === "hub" && hubStatus.enabled ? (
-                <AssetHubSideTab theme={theme} publicUrl={hubStatus.publicUrl} online={hubStatus.online} onInsertHubAsset={onInsertHubAsset} />
+                <AssetHubSideTab theme={theme} publicUrl={hubStatus.publicUrl} online={hubStatus.online} onInsertHubAsset={onInsertHubAsset} onInsertColorLook={onInsertColorLook} />
             ) : source === "team" ? (
                 <TeamAssetsSideTab theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} onInsertAsset={onInsertAsset} />
             ) : source === "mine" ? (
@@ -370,21 +410,30 @@ function AssetHubSideTab({
     publicUrl,
     online,
     onInsertHubAsset,
+    onInsertColorLook,
 }: {
     theme: CanvasTheme;
     publicUrl: string;
     online: boolean;
     onInsertHubAsset?: (item: AssetHubItem) => void;
+    onInsertColorLook?: (item: ColorLookItem, source: "hub" | "local", cubeText?: string) => void;
 }) {
+    const { message } = App.useApp();
     const token = useUserStore((state) => state.token);
+    const localLooks = useColorLookStore((state) => state.localLooks);
+    const [hubTab, setHubTab] = useState<"images" | "color-looks">("images");
     const [viewMode, setViewMode] = useState<"all" | "canvas_auto">("all");
     const [keyword, setKeyword] = useState("");
+    const [lookKeyword, setLookKeyword] = useState("");
     const [folderId, setFolderId] = useState<string>("");
     const [selectedTag, setSelectedTag] = useState<string>("");
     const [items, setItems] = useState<AssetHubItem[]>([]);
     const [nextCursor, setNextCursor] = useState<string | null>(null);
     const [hasMore, setHasMore] = useState(false);
     const [loadingMore, setLoadingMore] = useState(false);
+    const [extractingAssetId, setExtractingAssetId] = useState<string | null>(null);
+    const [importingCube, setImportingCube] = useState(false);
+    const cubeFileInputRef = useRef<HTMLInputElement>(null);
 
     const foldersQuery = useQuery({
         queryKey: ["canvas-side-hub-folders", token],
@@ -413,7 +462,19 @@ function AssetHubSideTab({
                 sourceType: viewMode === "canvas_auto" ? "canvas_auto" : undefined,
                 limit: 30,
             }),
-        enabled: Boolean(token) && online,
+        enabled: Boolean(token) && online && hubTab === "images",
+        retry: false,
+    });
+
+    const colorLooksQuery = useQuery({
+        queryKey: ["canvas-side-hub-color-looks", token, lookKeyword],
+        queryFn: () =>
+            fetchAssetHubColorLooks(
+                lookKeyword.trim() ? { keyword: lookKeyword.trim() } : {},
+                undefined,
+                token,
+            ),
+        enabled: Boolean(token) && online && hubTab === "color-looks",
         retry: false,
     });
 
@@ -423,6 +484,116 @@ function AssetHubSideTab({
         setNextCursor(assetsQuery.data.nextCursor ?? null);
         setHasMore(Boolean(assetsQuery.data.hasMore));
     }, [assetsQuery.data]);
+
+    const mergedColorLooks = useMemo(() => {
+        const hubLooks = colorLooksQuery.data || [];
+        const q = lookKeyword.trim().toLowerCase();
+        const list: Array<{ item: ColorLookItem; source: "hub" | "local" }> = [
+            ...hubLooks.map((item) => ({ item, source: "hub" as const })),
+            ...localLooks.map((item) => ({ item, source: "local" as const })),
+        ];
+        if (!q) return list;
+        return list.filter(({ item }) =>
+            `${item.name} ${item.category} ${item.recommendedLighting} ${item.promptFragment}`.toLowerCase().includes(q),
+        );
+    }, [colorLooksQuery.data, localLooks, lookKeyword]);
+
+    const handleExtractLookFromHubAsset = async (item: AssetHubItem) => {
+        if (!token || extractingAssetId) return;
+        setExtractingAssetId(item.id);
+        try {
+            const res = await extractAssetHubColorLook({ assetId: item.id, name: `${item.name} · 色调` }, undefined, token);
+            let created = res.look ?? res.item ?? res.colorLook;
+            if (!created) {
+                created = await createAssetHubColorLook(
+                    {
+                        name: `${item.name} · 色调`,
+                        category: "图库提取",
+                        sourceAssetId: item.id,
+                        sourceAssetName: item.name,
+                        palette: res.palette,
+                        promptFragment: res.promptFragment,
+                        recommendedLighting: res.recommendedLighting,
+                        lightingKeywords: res.lightingKeywords,
+                        cubeText: res.cubeText,
+                        lutSize: 33,
+                        lutSource: "auto_oklab",
+                    },
+                    undefined,
+                    token,
+                );
+            }
+            void colorLooksQuery.refetch();
+            onInsertColorLook?.(created, "hub", res.cubeText);
+            message.success(`已提取「${created.name}」并放入画布`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "提取色调卡失败");
+        } finally {
+            setExtractingAssetId(null);
+        }
+    };
+
+    const handleImportCubeLook = async (event: ChangeEvent<HTMLInputElement>) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (!file || importingCube) return;
+        setImportingCube(true);
+        try {
+            const rawText = await file.text();
+            const parsed = parseCubeLut(rawText);
+            const cubeText = serializeCubeLut(parsed);
+            const name = parsed.title || file.name.replace(/\.cube$/i, "") || "导入 .cube 色调";
+            if (online && token) {
+                const created = await createAssetHubColorLook(
+                    {
+                        name,
+                        category: "精品 .cube",
+                        lutSize: parsed.size,
+                        lutSource: "custom_cube",
+                        cubeText,
+                        palette: [],
+                        promptFragment: "custom 3D .cube LUT color grading",
+                    },
+                    undefined,
+                    token,
+                );
+                void colorLooksQuery.refetch();
+                message.success(`已导入「${created.name}」到团队色调库`);
+            } else {
+                const now = new Date().toISOString();
+                const created = useColorLookStore.getState().addLocalLook(
+                    {
+                        id: `local-cube-${Date.now().toString(36)}`,
+                        name,
+                        category: "精品 .cube",
+                        description: "",
+                        sourceAssetId: null,
+                        sourceAssetName: "",
+                        palette: [],
+                        promptFragment: "custom 3D .cube LUT color grading",
+                        recommendedLighting: "",
+                        lightingKeywords: "",
+                        lutSize: parsed.size,
+                        lutSource: "custom_cube",
+                        lutSha256: "",
+                        defaultIntensity: 0.85,
+                        defaultSkinProtection: 0.7,
+                        defaultSubjectProtection: 0.65,
+                        tags: [],
+                        ownerName: "本地",
+                        createdAt: now,
+                        updatedAt: now,
+                    },
+                    cubeText,
+                );
+                message.success(`已导入「${created.name}」到本地色调库`);
+            }
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "导入 .cube 文件失败");
+        } finally {
+            setImportingCube(false);
+        }
+    };
 
     const folderTreeData = useMemo(() => toHubFolderTreeOptions(foldersQuery.data?.tree || []), [foldersQuery.data?.tree]);
     const tagOptions = useMemo(
@@ -477,7 +648,131 @@ function AssetHubSideTab({
 
     return (
         <>
-            <div className="flex items-center justify-between gap-1 px-3 pb-2">
+            <div className="mx-3 mb-2 flex items-center gap-1 rounded-lg border p-0.5" style={{ borderColor: theme.node.stroke }}>
+                {([
+                    ["images", "图片"],
+                    ["color-looks", "色调卡"],
+                ] as const).map(([key, label]) => {
+                    const active = hubTab === key;
+                    return (
+                        <button
+                            key={key}
+                            type="button"
+                            onClick={() => setHubTab(key)}
+                            className="flex-1 rounded-md px-2 py-1 text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{
+                                background: active ? theme.toolbar.activeBg : "transparent",
+                                color: active ? theme.toolbar.activeText : theme.node.muted,
+                            }}
+                        >
+                            {label}
+                        </button>
+                    );
+                })}
+            </div>
+
+            {hubTab === "color-looks" ? (
+                <div className="flex min-h-0 flex-1 flex-col">
+                    <div className="flex items-center gap-1.5 px-3 pb-2">
+                        <Input
+                            size="small"
+                            allowClear
+                            prefix={<Search className="size-3.5 text-stone-400" />}
+                            placeholder="搜色调卡名称、光型"
+                            value={lookKeyword}
+                            onChange={(event) => setLookKeyword(event.target.value)}
+                        />
+                        <button
+                            type="button"
+                            disabled={importingCube}
+                            onClick={() => cubeFileInputRef.current?.click()}
+                            title="导入标准 .cube LUT 文件"
+                            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition hover:bg-black/5 disabled:opacity-45 dark:hover:bg-white/10"
+                            style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                        >
+                            {importingCube ? <LoaderCircle className="size-3 animate-spin" /> : <Upload className="size-3" />}
+                            <span>导入</span>
+                        </button>
+                        <button
+                            type="button"
+                            title="刷新色调库"
+                            onClick={() => void colorLooksQuery.refetch()}
+                            className="grid size-6 shrink-0 place-items-center rounded-md opacity-65 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+                        >
+                            <RefreshCw className="size-3.5" />
+                        </button>
+                        <input
+                            ref={cubeFileInputRef}
+                            type="file"
+                            accept=".cube,text/plain"
+                            className="hidden"
+                            onChange={(e) => void handleImportCubeLook(e)}
+                        />
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+                        {colorLooksQuery.isLoading && !mergedColorLooks.length ? (
+                            <div className="flex justify-center pt-16"><Spin size="small" /></div>
+                        ) : mergedColorLooks.length ? (
+                            <div className="space-y-2">
+                                {mergedColorLooks.map(({ item, source }) => (
+                                    <div
+                                        key={`${source}:${item.id}`}
+                                        draggable
+                                        onDragStart={(event) => {
+                                            writeAssetHubColorLookDragPayload(event.dataTransfer, item, {
+                                                source: source === "local" ? "local" : "lan-asset-hub",
+                                            });
+                                        }}
+                                        onClick={() => onInsertColorLook?.(item, source)}
+                                        className="group cursor-pointer overflow-hidden rounded-xl border p-2 transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                                        style={{ borderColor: theme.node.stroke, background: theme.node.panel }}
+                                        title={`点击或拖入画布：${item.name}`}
+                                    >
+                                        <div className="mb-1.5 flex h-5 w-full overflow-hidden rounded-md border" style={{ borderColor: theme.node.stroke }}>
+                                            {item.palette?.length ? (
+                                                item.palette.map((entry, idx) => (
+                                                    <span
+                                                        key={`${entry.role}-${idx}`}
+                                                        className="h-full"
+                                                        style={{ backgroundColor: entry.hex, flexGrow: Math.max(0.12, entry.weight || 0.2) }}
+                                                    />
+                                                ))
+                                            ) : (
+                                                <span className="grid size-full place-items-center text-[10px]" style={{ color: theme.node.muted }}>
+                                                    .cube LUT
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="flex items-center justify-between gap-1.5">
+                                            <span className="truncate text-xs font-medium" style={{ color: theme.node.text }}>
+                                                {item.name}
+                                            </span>
+                                            <span className="shrink-0 text-[10px]" style={{ color: theme.node.muted }}>
+                                                {source === "hub" ? "团队" : "本地"}
+                                            </span>
+                                        </div>
+                                        <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]" style={{ color: theme.node.muted }}>
+                                            {item.recommendedLighting ? (
+                                                <span className="inline-flex items-center gap-0.5 rounded border px-1 py-0.5" style={{ borderColor: theme.node.stroke }}>
+                                                    <Sun className="size-2.5" />
+                                                    {item.recommendedLighting}
+                                                </span>
+                                            ) : null}
+                                            <span className="rounded border px-1 py-0.5" style={{ borderColor: theme.node.stroke }}>
+                                                {item.lutSource === "custom_cube" ? "精品 .cube" : `${item.lutSize}³ OKLab`}
+                                            </span>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        ) : (
+                            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无色调卡，可在「图片」页提取或上方导入 .cube" className="pt-16" />
+                        )}
+                    </div>
+                </div>
+            ) : (
+                <>
+                    <div className="flex items-center justify-between gap-1 px-3 pb-2">
                 <div className="flex items-center gap-1">
                     {([
                         ["all", "全部图库"],
@@ -602,14 +897,25 @@ function AssetHubSideTab({
                                             </span>
                                         ) : null}
                                     </div>
-                                    <button
-                                        type="button"
-                                        onClick={() => onInsertHubAsset?.(item)}
-                                        title="插入到画布中心"
-                                        className="absolute right-1.5 top-1.5 grid size-6 place-items-center rounded-md bg-black/65 text-white opacity-0 transition hover:bg-black/85 group-hover:opacity-100"
-                                    >
-                                        <Plus className="size-3.5" />
-                                    </button>
+                                    <div className="absolute right-1.5 top-1.5 flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+                                        <button
+                                            type="button"
+                                            disabled={extractingAssetId === item.id}
+                                            onClick={() => void handleExtractLookFromHubAsset(item)}
+                                            title="一键提取色调卡并放入画布"
+                                            className="grid size-6 place-items-center rounded-md bg-black/65 text-white transition hover:bg-black/85 disabled:opacity-50"
+                                        >
+                                            {extractingAssetId === item.id ? <LoaderCircle className="size-3.5 animate-spin" /> : <Palette className="size-3.5" />}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => onInsertHubAsset?.(item)}
+                                            title="插入到画布中心"
+                                            className="grid size-6 place-items-center rounded-md bg-black/65 text-white transition hover:bg-black/85"
+                                        >
+                                            <Plus className="size-3.5" />
+                                        </button>
+                                    </div>
                                 </div>
                             ))}
                         </div>
@@ -630,6 +936,8 @@ function AssetHubSideTab({
                     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={viewMode === "canvas_auto" ? "暂无画布自动沉淀图片" : "暂无图库素材"} className="pt-16" />
                 )}
             </div>
+                </>
+            )}
         </>
     );
 }

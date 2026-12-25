@@ -17,12 +17,14 @@ import {
     ArrowLeftRight,
     LoaderCircle,
     Music2,
+    Palette,
     PanelRightClose,
     Pencil,
     PlugZap,
     Plus,
     RotateCcw,
     Settings2,
+    SlidersHorizontal,
     Sparkles,
     Trash2,
     Type,
@@ -89,6 +91,8 @@ const ASSISTANT_NODE_TYPE_META = {
     [CanvasNodeType.Text]: { Icon: Type, label: "文本" },
     [CanvasNodeType.Config]: { Icon: Settings2, label: "生成配置" },
     [CanvasNodeType.Director]: { Icon: Clapperboard, label: "导演台" },
+    [CanvasNodeType.ColorLook]: { Icon: Palette, label: "色调卡" },
+    [CanvasNodeType.ColorGrading]: { Icon: SlidersHorizontal, label: "LUT 调色" },
     [CanvasNodeType.Group]: { Icon: Group, label: "组" },
 };
 const ASSISTANT_NODE_STATUS_COLOR: Record<string, string> = {

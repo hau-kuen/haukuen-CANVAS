@@ -1,4 +1,13 @@
-import { apiGet, apiPost, compactApiParams } from "@/services/api/request";
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut, compactApiParams } from "@/services/api/request";
+import type {
+    ColorLookItem,
+    ColorLookLutSource,
+    ColorLookPaletteEntry,
+    ColorLookPaletteRole,
+} from "@/lib/color-look/cube-lut";
+import { useUserStore } from "@/stores/use-user-store";
+
+export type { ColorLookItem, ColorLookLutSource, ColorLookPaletteEntry, ColorLookPaletteRole };
 
 export type AssetHubStatus = {
     enabled: boolean;
@@ -270,4 +279,196 @@ export async function ackAssetHubInbox(
         {},
         token,
     );
+}
+
+export type ColorLookQuery = {
+    keyword?: string;
+    category?: string;
+    sourceAssetId?: string;
+};
+
+export type ExtractColorLookInput = {
+    assetId?: string;
+    dataUrl?: string;
+    name?: string;
+    category?: string;
+    lutSize?: number;
+};
+
+export type ExtractColorLookResult = {
+    look?: ColorLookItem;
+    item?: ColorLookItem;
+    colorLook?: ColorLookItem;
+    palette?: ColorLookPaletteEntry[];
+    cubeText?: string;
+    promptFragment?: string;
+    recommendedLighting?: string;
+    lightingKeywords?: string;
+};
+
+export type CreateColorLookInput = {
+    name: string;
+    category?: string;
+    description?: string;
+    sourceAssetId?: string | null;
+    sourceAssetName?: string;
+    palette?: ColorLookPaletteEntry[];
+    promptFragment?: string;
+    recommendedLighting?: string;
+    lightingKeywords?: string;
+    lutSize?: number;
+    lutSource?: ColorLookLutSource;
+    cubeText?: string;
+    defaultIntensity?: number;
+    defaultSkinProtection?: number;
+    defaultSubjectProtection?: number;
+    tags?: string[];
+};
+
+export type UpdateColorLookInput = Partial<Omit<CreateColorLookInput, "cubeText">>;
+
+function resolveAuthToken(token?: string): string {
+    return token ?? useUserStore.getState().token;
+}
+
+function unwrapColorLookItem(data: { look?: ColorLookItem; item?: ColorLookItem; colorLook?: ColorLookItem } | ColorLookItem): ColorLookItem {
+    if (data && typeof data === "object") {
+        if ("look" in data && data.look) return data.look;
+        if ("item" in data && data.item) return data.item;
+        if ("colorLook" in data && data.colorLook) return data.colorLook;
+    }
+    return data as ColorLookItem;
+}
+
+export function assetHubColorLookLutUrl(id: string): string {
+    return `/api/v1/asset-hub/color-looks/${encodeURIComponent(id)}/lut`;
+}
+
+export async function fetchAssetHubColorLooks(
+    query: ColorLookQuery = {},
+    signal?: AbortSignal,
+    token?: string,
+): Promise<ColorLookItem[]> {
+    const authToken = resolveAuthToken(token);
+    const data = await apiGet<{ items?: ColorLookItem[] } | ColorLookItem[]>(
+        "/api/v1/asset-hub/color-looks",
+        compactApiParams({
+            keyword: query.keyword?.trim() || undefined,
+            category: query.category?.trim() || undefined,
+            sourceAssetId: query.sourceAssetId?.trim() || undefined,
+        }),
+        authToken,
+    );
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    return Array.isArray(data) ? data : (data?.items ?? []);
+}
+
+export async function fetchAssetHubColorLook(
+    id: string,
+    signal?: AbortSignal,
+    token?: string,
+): Promise<ColorLookItem> {
+    const authToken = resolveAuthToken(token);
+    const data = await apiGet<{ look?: ColorLookItem; item?: ColorLookItem; colorLook?: ColorLookItem } | ColorLookItem>(
+        `/api/v1/asset-hub/color-looks/${encodeURIComponent(id)}`,
+        undefined,
+        authToken,
+    );
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    return unwrapColorLookItem(data);
+}
+
+export async function fetchAssetHubColorLookLut(
+    id: string,
+    signal?: AbortSignal,
+    token?: string,
+): Promise<string> {
+    const authToken = resolveAuthToken(token);
+    const res = await fetch(assetHubColorLookLutUrl(id), {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+        signal,
+    });
+    if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        let msg = "";
+        try {
+            const parsed = JSON.parse(text) as { error?: string; msg?: string };
+            msg = parsed?.msg || parsed?.error || "";
+        } catch {
+            msg = text;
+        }
+        throw new Error(msg || "无法下载色调 LUT 文件");
+    }
+    return res.text();
+}
+
+export async function extractAssetHubColorLook(
+    input: ExtractColorLookInput,
+    signal?: AbortSignal,
+    token?: string,
+): Promise<ExtractColorLookResult> {
+    const authToken = resolveAuthToken(token);
+    const res = await apiPost<ExtractColorLookResult>("/api/v1/asset-hub/color-looks/extract", input, authToken);
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    return res;
+}
+
+export async function createAssetHubColorLook(
+    input: CreateColorLookInput,
+    signal?: AbortSignal,
+    token?: string,
+): Promise<ColorLookItem> {
+    const authToken = resolveAuthToken(token);
+    const data = await apiPost<{ look?: ColorLookItem; item?: ColorLookItem; colorLook?: ColorLookItem } | ColorLookItem>(
+        "/api/v1/asset-hub/color-looks",
+        input,
+        authToken,
+    );
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    return unwrapColorLookItem(data);
+}
+
+export async function updateAssetHubColorLook(
+    id: string,
+    patch: UpdateColorLookInput,
+    signal?: AbortSignal,
+    token?: string,
+): Promise<ColorLookItem> {
+    const authToken = resolveAuthToken(token);
+    const data = await apiPatch<{ look?: ColorLookItem; item?: ColorLookItem; colorLook?: ColorLookItem } | ColorLookItem>(
+        `/api/v1/asset-hub/color-looks/${encodeURIComponent(id)}`,
+        patch,
+        authToken,
+        signal,
+    );
+    return unwrapColorLookItem(data);
+}
+
+export async function replaceAssetHubColorLookLut(
+    id: string,
+    input: string | { cubeText: string; lutSource?: ColorLookLutSource; lutSize?: number },
+    signal?: AbortSignal,
+    token?: string,
+): Promise<ColorLookItem | { ok: true; lutSha256?: string; lutSize?: number; look?: ColorLookItem; item?: ColorLookItem }> {
+    const authToken = resolveAuthToken(token);
+    const isRawText = typeof input === "string";
+    const data = await apiPut<{ look?: ColorLookItem; item?: ColorLookItem; ok?: true; lutSha256?: string; lutSize?: number }>(
+        assetHubColorLookLutUrl(id),
+        input,
+        authToken,
+        isRawText ? "text/plain; charset=utf-8" : "application/json",
+        signal,
+    );
+    if (data && "look" in data && data.look) return data.look;
+    if (data && "item" in data && data.item) return data.item;
+    return data as ColorLookItem | { ok: true; lutSha256?: string; lutSize?: number; look?: ColorLookItem; item?: ColorLookItem };
+}
+
+export async function deleteAssetHubColorLook(
+    id: string,
+    signal?: AbortSignal,
+    token?: string,
+): Promise<{ ok: true }> {
+    const authToken = resolveAuthToken(token);
+    return apiDelete<{ ok: true }>(`/api/v1/asset-hub/color-looks/${encodeURIComponent(id)}`, authToken, signal);
 }

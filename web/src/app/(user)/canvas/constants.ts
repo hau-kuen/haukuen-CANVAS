@@ -18,6 +18,8 @@ export const NODE_DEFAULT_SIZE = {
     [CanvasNodeType.Audio]: { width: 340, height: 160, title: "音频" },
     [CanvasNodeType.Director]: { width: 360, height: 320, title: "导演台" },
     [CanvasNodeType.Group]: { width: 760, height: 480, title: "组" },
+    [CanvasNodeType.ColorLook]: { width: 320, height: 270, title: "色调卡" },
+    [CanvasNodeType.ColorGrading]: { width: 360, height: 390, title: "LUT 调色" },
 } satisfies Record<CanvasNodeType, { width: number; height: number; title: string }>;
 
 export const NODE_SPECS = {
@@ -52,6 +54,14 @@ export const NODE_SPECS = {
     [CanvasNodeType.Group]: {
         ...NODE_DEFAULT_SIZE[CanvasNodeType.Group],
         metadata: { status: "idle" },
+    },
+    [CanvasNodeType.ColorLook]: {
+        ...NODE_DEFAULT_SIZE[CanvasNodeType.ColorLook],
+        metadata: { status: "idle", palette: [], promptFragment: "", lutSize: 33, lutSource: "auto_oklab", attachSwatchReference: false },
+    },
+    [CanvasNodeType.ColorGrading]: {
+        ...NODE_DEFAULT_SIZE[CanvasNodeType.ColorGrading],
+        metadata: { status: "idle", intensity: 85, skinProtection: 70, subjectProtection: 65 },
     },
 } satisfies Record<CanvasNodeType, CanvasNodeSpec>;
 

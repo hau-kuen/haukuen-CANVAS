@@ -2,6 +2,7 @@
 
 ## Unreleased
 
++ [新增] 移植并打通团队图库 Color Look（色调资产卡）双端挂载、非破坏性 3D LUT 调色与视觉基因拆解 / Campaign 延展工作流（Go 后端补齐 `/api/v1/asset-hub/color-looks` 全套代理，画布新增 `ColorLook` 色调卡与 `ColorGrading` 实时 LUT 调色节点、单图 LUT 调色工作台弹窗、视觉拆解 Campaign 延展弹窗及图库侧栏色调卡面板）
 + [修复] 修复 grsai 渠道 `nano-banana` 系列（含 `nano-banana-3`/`2`/`pro`）无论选 2K/4K 出图下载均为 1K 的问题：后端协议层自动将 grsai `nano-banana` 文生图与图生图路由至原生 `/v1/draw/nano-banana`（透传驼峰 `imageSize`/`aspectRatio` 与参考图 `urls`）并轮询 `/v1/draw/result`，彻底绕开 grsai OpenAI 兼容端点忽略 2K/4K 清晰度的限制
 + [新增] 无限画布网页版与局域网独立「团队图库」（LAN Asset Hub）双向打通：支持画布生图自动沉淀到「画布自动沉淀」并完整记录提示词与模型（普通用户仅看自己、管理员看全员）、画布左侧栏直连团队图库按目录/标签/关键词检索拖入、图库一键推送实时落位画布、双画面双向无感拖曳以及节点右键精存归类转正
 + [新增] 管理后台反馈工单页新增「智能排查与回复助手」（后端 `POST /api/admin/bug-reports/:id/ai-triage` 自动聚合提交人近期 AI 日志、画布任务、脱敏渠道配置与 Unreleased 变更记录，支持免 AI API 的内置规则引擎开箱即用与自动降级，已配文本模型时升级大模型深度分析，并支持一键复制脱敏取证包与一键填入回复草稿）

@@ -42,7 +42,9 @@ export function buildCanvasAgentSkillPrompt(phase: CanvasAgentPhase, userText: s
             phase === "storyboard" ||
             selectedTypes.has("image") ||
             selectedTypes.has("panorama") ||
-            /图片|生图|图像|角色图|产品图|产品标准|产品参考|商品参考|汽车参考|包装参考|材质参考|内饰参考|场景图|参考图|设定图|设定表|四视图|分镜|宫格|拼图|关键帧|改图|换装|肖像|海报/.test(intent);
+            selectedTypes.has("color_look") ||
+            selectedTypes.has("color_grading") ||
+            /图片|生图|图像|角色图|产品图|产品标准|产品参考|商品参考|汽车参考|包装参考|材质参考|内饰参考|场景图|参考图|设定图|设定表|四视图|分镜|宫格|拼图|关键帧|改图|换装|肖像|海报|色调卡|Color Look|LUT|统色|Campaign 延展|视觉基因|去塑料感/.test(intent);
         const wantsCharacterSheet =
             wantsImage &&
             (/四视图|设定表|角色设定|人物设定|角色参考|身份一致|角色一致|换装|服装变体|年龄变体|受伤|湿透|脏污|转面/.test(intent) ||

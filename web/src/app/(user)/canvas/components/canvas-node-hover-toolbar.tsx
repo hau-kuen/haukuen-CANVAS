@@ -36,6 +36,9 @@ type CanvasNodeHoverToolbarProps = {
     onCompositeBack?: (node: CanvasNodeData) => void;
     onQaInspect?: (node: CanvasNodeData) => void;
     onColorGrade?: (node: CanvasNodeData) => void;
+    onLutGrade?: (node: CanvasNodeData) => void;
+    onExtractColorLook?: (node: CanvasNodeData) => void;
+    onVisualCampaign?: (node: CanvasNodeData) => void;
     onDeconstructReference?: (node: CanvasNodeData) => void;
     onTogglePin?: (node: CanvasNodeData) => void;
     onSplit: (node: CanvasNodeData) => void;
@@ -82,6 +85,9 @@ export function CanvasNodeHoverToolbar({
     onCompositeBack,
     onQaInspect,
     onColorGrade,
+    onLutGrade,
+    onExtractColorLook,
+    onVisualCampaign,
     onDeconstructReference,
     onTogglePin,
     onSplit,
@@ -158,7 +164,22 @@ export function CanvasNodeHoverToolbar({
         }
         copyText(prompt, "提示词已复制");
     };
-    const imageTools = buildImageToolbarTools(node, { onUpload, onToggleFreeResize, onMaskEdit, onCrop, onSplit, onUpscale, onSuperResolve, onAngle, onViewImage, onCopyPrompt: copyImagePrompt, onReversePrompt }).filter((tool) => !isPanorama || tool.id !== "replace");
+    const imageTools = buildImageToolbarTools(node, {
+        onUpload,
+        onToggleFreeResize,
+        onMaskEdit,
+        onCrop,
+        onSplit,
+        onUpscale,
+        onSuperResolve,
+        onAngle,
+        onViewImage,
+        onCopyPrompt: copyImagePrompt,
+        onReversePrompt,
+        onLutGrade,
+        onExtractColorLook,
+        onVisualCampaign,
+    }).filter((tool) => !isPanorama || tool.id !== "replace");
 
     function openImageToolSettings() {
         onKeep(node!.id);
@@ -210,7 +231,7 @@ export function CanvasNodeHoverToolbar({
         ...(isAudio ? [{ id: "uploadAudio", title: hasAudio ? "替换音频" : "上传音频", label: hasAudio ? "替换音频" : "上传音频", icon: <Music2 className="size-4" />, onClick: () => onUpload(node) }] : []),
         ...(hasImage ? imageTools.map((tool) => ({ id: tool.id, title: tool.title, label: tool.label, icon: tool.icon, active: tool.active, onClick: tool.onClick })) : []),
     ];
-    const imageToolOrder: ImageQuickToolId[] = ["tag", "saveAsset", "split", "maskEdit", "crop", "download", "view"];
+    const imageToolOrder: ImageQuickToolId[] = ["tag", "saveAsset", "lutGrade", "extractColorLook", "visualCampaign", "split", "maskEdit", "crop", "download", "view"];
     const pinImageTool: ToolbarTool | null = onTogglePin
         ? {
             id: "pin",
@@ -384,7 +405,7 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeD
                         <div className="thin-scrollbar h-full space-y-3 overflow-auto pr-1">
                             <InfoRow label="ID" value={node.id} />
                             <InfoRow label="名称" value={node.title || "未命名节点"} />
-                            <InfoRow label="类型" value={node.type === CanvasNodeType.Text ? "文本" : node.type === CanvasNodeType.Image ? "图片" : node.type === CanvasNodeType.Panorama ? "全景图" : node.type === CanvasNodeType.Video ? "视频" : node.type === CanvasNodeType.Audio ? "音频" : node.type === CanvasNodeType.Director ? "导演台" : node.type === CanvasNodeType.Group ? "组" : "生成配置"} />
+                            <InfoRow label="类型" value={node.type === CanvasNodeType.Text ? "文本" : node.type === CanvasNodeType.Image ? "图片" : node.type === CanvasNodeType.Panorama ? "全景图" : node.type === CanvasNodeType.Video ? "视频" : node.type === CanvasNodeType.Audio ? "音频" : node.type === CanvasNodeType.Director ? "导演台" : node.type === CanvasNodeType.Group ? "组" : node.type === CanvasNodeType.ColorLook ? "色调卡" : node.type === CanvasNodeType.ColorGrading ? "LUT 调色" : "生成配置"} />
                             <InfoRow label="尺寸" value={`${Math.round(node.width)} x ${Math.round(node.height)}`} />
                             <InfoRow label="位置" value={`${Math.round(node.position.x)}, ${Math.round(node.position.y)}`} />
                             <InfoRow label="状态" value={node.metadata?.status || "idle"} />

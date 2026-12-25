@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import dynamic from "next/dynamic";
 import { useParams, useRouter } from "next/navigation";
-import { ChevronLeft, ChevronRight, Download, Globe2, Home, ImageIcon, Images, Layers3, List, Maximize, Menu, Bot, Music2, PanelLeftClose, PanelLeftOpen, Pause, Play, Plus, Redo2, Settings2, Trash2, Undo2, Upload, Video, Volume2, VolumeX, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Globe2, Home, ImageIcon, Images, Layers3, List, Maximize, Menu, Bot, Music2, PanelLeftClose, PanelLeftOpen, Pause, Play, Plus, Redo2, Settings2, SlidersHorizontal, Trash2, Undo2, Upload, Video, Volume2, VolumeX, X } from "lucide-react";
 import { saveAs } from "file-saver";
 
 import { deleteCanvasProjects, stopCanvasTask } from "@/services/api/canvas-tasks";
@@ -30,10 +30,14 @@ import { parseBrandPalette } from "@/services/api/user-memory";
 import { isKIEKlingV3Config, kieKlingOmniVariant } from "@/components/video-settings-panel";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { fetchTeamAssets, uploadTeamAssetJSON } from "@/services/api/team-assets";
-import { getCachedAssetHubStatus, importAssetFromHub, subscribeAssetHubStatus, type AssetHubItem } from "@/services/api/asset-hub";
+import { getCachedAssetHubStatus, importAssetFromHub, subscribeAssetHubStatus, type AssetHubItem, type ColorLookItem } from "@/services/api/asset-hub";
+import { buildColorLookNodeFromItem, COLOR_LOOK_DEFAULT_SIZE } from "@/lib/color-look/color-look-nodes";
+import { buildLocalColorLookItem, extractColorLookFromImageBlob, readCanvasImageBlob } from "@/lib/color-look/canvas-color-look";
+import { useColorLookStore } from "@/stores/use-color-look-store";
 import { CanvasAssetHubSaveDialog } from "../components/canvas-asset-hub-save-dialog";
 import { useAssetHubInbox } from "../hooks/use-asset-hub-inbox";
-import { buildCanvasDragItemsForNodes, extractAssetHubDragPayload, extractAssetHubIdsFromDataTransfer, writeCanvasNodesDragPayload } from "../utils/asset-hub-drag";
+import { buildCanvasDragItemsForNodes, extractAssetHubColorLookDragPayload, extractAssetHubDragPayload, extractAssetHubIdsFromDataTransfer, writeCanvasNodesDragPayload } from "../utils/asset-hub-drag";
+import { buildEditorialWorkflowPresetNodes, type EditorialWorkflowPresetId } from "../utils/canvas-visual-campaign";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useMemoryBrandStore } from "@/stores/use-memory-brand-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -73,7 +77,11 @@ import { CanvasDirectorNodePanel } from "../components/canvas-director-node-pane
 import { CanvasAssistantPanel } from "../components/canvas-assistant-panel";
 import { CanvasContextMenu, CanvasNodeContextMenu } from "../components/canvas-context-menu";
 import { CanvasNodeAngleDialog, type CanvasImageAngleParams } from "../components/canvas-node-angle-dialog";
+import { CanvasColorGradeDialog } from "../components/canvas-color-grade-dialog";
+import { CanvasColorGradingNode } from "../components/canvas-color-grading-node";
+import { CanvasColorLookNode } from "../components/canvas-color-look-node";
 import { CanvasNodeColorGradeDialog } from "../components/canvas-node-color-grade-dialog";
+import { CanvasVisualCampaignDialog } from "../components/canvas-visual-campaign-dialog";
 import { CanvasNodeCropDialog, type CanvasImageCropRect } from "../components/canvas-node-crop-dialog";
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "../components/canvas-node-mask-edit-dialog";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "../components/canvas-node-split-dialog";
@@ -168,8 +176,9 @@ const IMAGE_PROMPT_REVERSE_PRESET = `请根据参考图片反推一段适合用�
 
 要求：
 1. 只输出提示词正文，不要解释。
-2. 覆盖主体、构图、风格、光线、色彩、材质、镜头和氛围。
-3. 尽量写成可直接用于生图模型的完整提示词。`;
+2. 覆盖主体、构图、风格、主光方向与软硬光比、色彩影调、材质肌理、镜头焦段和胶片氛围。
+3. 显式写入去 AI 塑料感的物理肌理细节（真实皮肤毛孔与微弱自然油光、织物经纬纱线与金属漫反射、锐利接触投影、细密 35mm 胶片颗粒），禁用空洞堆砌词。
+4. 尽量写成可直接用于生图模型的完整提示词。`;
 
 function formatPreviewTime(value: number) {
     if (!Number.isFinite(value)) return "0:00";
@@ -274,6 +283,7 @@ function ConnectionCreateMenu({ pending, onCreate, onClose }: { pending: Pending
                 <ConnectionCreateOption theme={theme} icon={<Music2 className="size-5" />} title="音频参考" onClick={() => onCreate(CanvasNodeType.Audio)} />
                 <ConnectionCreateOption theme={theme} icon={<Globe2 className="size-5" />} title="全景图" description="文生全景、图生全景" onClick={() => onCreate(CanvasNodeType.Panorama)} />
                 <ConnectionCreateOption theme={theme} icon={<Layers3 className="size-5" />} title="3D 导演台" description="3D场景、角色、机位" onClick={() => onCreate(CanvasNodeType.Director)} />
+                <ConnectionCreateOption theme={theme} icon={<SlidersHorizontal className="size-5" />} title="LUT 调色" description="非破坏性 3D LUT 实时调色" onClick={() => onCreate(CanvasNodeType.ColorGrading)} />
                 <ConnectionCreateOption theme={theme} icon={<Settings2 className="size-5" />} title="配置节点" description="模型、尺寸、数量和输入顺序" onClick={() => onCreate(CanvasNodeType.Config)} />
             </div>
         </div>
@@ -331,6 +341,7 @@ function NodeCreateMenu({
                 <ConnectionCreateOption theme={theme} icon={<Music2 className="size-5" />} title="音频参考" onClick={() => onCreate(CanvasNodeType.Audio)} />
                 <ConnectionCreateOption theme={theme} icon={<Globe2 className="size-5" />} title="全景图" description="文生全景、图生全景" onClick={() => onCreate(CanvasNodeType.Panorama)} />
                 <ConnectionCreateOption theme={theme} icon={<Layers3 className="size-5" />} title="3D 导演台" description="3D场景、角色、机位" onClick={() => onCreate(CanvasNodeType.Director)} />
+                <ConnectionCreateOption theme={theme} icon={<SlidersHorizontal className="size-5" />} title="LUT 调色" description="非破坏性 3D LUT 实时调色" onClick={() => onCreate(CanvasNodeType.ColorGrading)} />
                 <ConnectionCreateOption theme={theme} icon={<Settings2 className="size-5" />} title="配置节点" description="模型、尺寸、数量和输入顺序" onClick={() => onCreate(CanvasNodeType.Config)} />
                 <div className="mb-2 mt-3 flex items-center justify-between px-1">
                     <span className="text-sm font-medium" style={{ color: theme.node.muted }}>添加资源</span>
@@ -464,6 +475,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const [referencePickerNodeId, setReferencePickerNodeId] = useState<string | null>(null);
     const [qaModalNodeId, setQaModalNodeId] = useState<string | null>(null);
     const [colorGradeNodeId, setColorGradeNodeId] = useState<string | null>(null);
+    const [lutGradeNodeId, setLutGradeNodeId] = useState<string | null>(null);
+    const [visualCampaignNodeId, setVisualCampaignNodeId] = useState<string | null>(null);
     const [memoryBrandOpen, setMemoryBrandOpen] = useState(false);
     const [workflowGuideOpen, setWorkflowGuideOpen] = useState(false);
     const [deconstructModal, setDeconstructModal] = useState<{ nodeId: string; result: DeconstructedReferenceResult } | null>(null);
@@ -1024,7 +1037,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             setConnections((prev) => [...prev, { id: nanoid(), ...connection }]);
             setSelectedNodeIds(new Set([newNode.id]));
             setSelectedConnectionId(null);
-            if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio && type !== CanvasNodeType.Director) setDialogNodeId(newNode.id);
+            if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio && type !== CanvasNodeType.Director && type !== CanvasNodeType.ColorLook && type !== CanvasNodeType.ColorGrading) setDialogNodeId(newNode.id);
             setPendingConnectionCreate(null);
             setConnecting(null);
         },
@@ -1307,7 +1320,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             setNodes((prev) => [...prev, newNode]);
             setSelectedNodeIds(new Set([newNode.id]));
             setSelectedConnectionId(null);
-            if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio && type !== CanvasNodeType.Director) setDialogNodeId(newNode.id);
+            if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio && type !== CanvasNodeType.Director && type !== CanvasNodeType.ColorLook && type !== CanvasNodeType.ColorGrading) setDialogNodeId(newNode.id);
         },
         [effectiveConfig.audioWorkflowRef, effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.imageWorkflowRef, effectiveConfig.model, effectiveConfig.size, effectiveConfig.videoWorkflowRef, getCanvasCenter],
     );
@@ -2638,6 +2651,124 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         [currentProject?.title, message, projectId],
     );
 
+    const updateNodeMetadataPatch = useCallback((nodeId: string, patch: Partial<CanvasNodeMetadata>) => {
+        setNodes((prev) => {
+            const next = prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...patch } } : node));
+            nodesRef.current = next;
+            return next;
+        });
+    }, []);
+
+    const importHubColorLooksToCanvas = useCallback(
+        (items: ColorLookItem[], position: Position, options?: { source?: "hub" | "local"; cubeText?: string }) => {
+            if (!items.length) return;
+            const gap = 28;
+            const createdNodes = items.map((item, idx) => {
+                const source: "hub" | "local" = options?.source ?? (item.id.startsWith("local-") ? "local" : "hub");
+                const offsetCenter: Position = {
+                    x: position.x + idx * (COLOR_LOOK_DEFAULT_SIZE.width + gap),
+                    y: position.y,
+                };
+                return buildColorLookNodeFromItem(item, offsetCenter, {
+                    source,
+                    cubeText: options?.cubeText,
+                });
+            });
+            setNodes((prev) => {
+                const next = [...prev, ...createdNodes];
+                nodesRef.current = next;
+                return next;
+            });
+            setSelectedNodeIds(new Set(createdNodes.map((n) => n.id)));
+            setSelectedConnectionId(null);
+            message.success(
+                createdNodes.length > 1
+                    ? `已放置 ${createdNodes.length} 张 Color Look 色调卡`
+                    : `已将色调卡「${createdNodes[0].title}」放入画布`,
+            );
+        },
+        [message],
+    );
+
+    const handleExtractColorLookFromNode = useCallback(
+        async (sourceNode: CanvasNodeData) => {
+            if (!isCanvasImageNodeType(sourceNode.type) || (!sourceNode.metadata?.content && !sourceNode.metadata?.storageKey)) {
+                message.warning("当前图片节点缺少可用图片资源");
+                return;
+            }
+            const hideLoading = message.loading("正在提取 5 色色盘与 OKLab 33³ LUT…", 0);
+            try {
+                const blob = await readCanvasImageBlob(sourceNode.metadata.storageKey, sourceNode.metadata.content);
+                const name = sourceNode.title?.trim() ? `${sourceNode.title.trim()} · 色调` : "提取色调卡";
+                const extracted = await extractColorLookFromImageBlob(blob, { name });
+                const localItem = useColorLookStore.getState().addLocalLook(
+                    buildLocalColorLookItem(extracted, { name, sourceAssetName: sourceNode.title || "" }),
+                    extracted.cubeText,
+                );
+                const center: Position = {
+                    x: Math.round(sourceNode.position.x + sourceNode.width + 120 + COLOR_LOOK_DEFAULT_SIZE.width / 2),
+                    y: Math.round(sourceNode.position.y + sourceNode.height / 2),
+                };
+                const lookNode = buildColorLookNodeFromItem(localItem, center, {
+                    source: "local",
+                    cubeText: extracted.cubeText,
+                    sourceStorageKey: sourceNode.metadata.storageKey,
+                });
+                const conn: CanvasConnection = {
+                    id: `edge-${nanoid(8)}`,
+                    fromNodeId: sourceNode.id,
+                    toNodeId: lookNode.id,
+                };
+                setNodes((prev) => {
+                    const next = [...prev, lookNode];
+                    nodesRef.current = next;
+                    return next;
+                });
+                setConnections((prev) => {
+                    const next = [...prev, conn];
+                    connectionsRef.current = next;
+                    return next;
+                });
+                setSelectedNodeIds(new Set([lookNode.id]));
+                setSelectedConnectionId(null);
+                message.success("已提取 Color Look 色调卡并连接在图片右侧");
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "提取色调卡失败");
+            } finally {
+                hideLoading();
+            }
+        },
+        [message],
+    );
+
+    const handleInsertEditorialPreset = useCallback(
+        (presetId: EditorialWorkflowPresetId) => {
+            const center = getCanvasCenter();
+            const built = buildEditorialWorkflowPresetNodes(presetId, center, {
+                model: effectiveConfig.imageModel || effectiveConfig.model || "",
+                quality: effectiveConfig.quality || "high",
+            });
+            setNodes((prev) => {
+                const next = [...prev, ...built.nodes];
+                nodesRef.current = next;
+                return next;
+            });
+            setConnections((prev) => {
+                const next = [...prev, ...built.connections];
+                connectionsRef.current = next;
+                return next;
+            });
+            setSelectedNodeIds(new Set([built.focusNodeId]));
+            setSelectedConnectionId(null);
+            message.success(
+                presetId === "editorial-campaign-suite"
+                    ? "已插入「先锋美学反推延展统色流」工作流"
+                    : "已插入「团队色调卡双端出片流」工作流",
+            );
+        },
+        [effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.quality, getCanvasCenter, message],
+    );
+
     const handleDragNodeToAssetHubStart = useCallback(
         (event: ReactDragEvent, node: CanvasNodeData) => {
             const status = getCachedAssetHubStatus();
@@ -3682,6 +3813,13 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         (event: ReactDragEvent<HTMLDivElement>) => {
             event.preventDefault();
             const dropPos = screenToCanvas(event.clientX, event.clientY);
+            const lookPayload = extractAssetHubColorLookDragPayload(event.dataTransfer);
+            if (lookPayload?.items?.length) {
+                importHubColorLooksToCanvas(lookPayload.items, dropPos, {
+                    source: lookPayload.source === "local" ? "local" : "hub",
+                });
+                return;
+            }
             const hubPayload = extractAssetHubDragPayload(event.dataTransfer);
             if (hubPayload?.items?.length) {
                 void importHubItemsToCanvas(hubPayload.items, dropPos);
@@ -3709,7 +3847,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     : item.type.startsWith("video/") ? createVideoFileNode(item, nextPosition) : createImageFileNode(item, nextPosition, files.length === 1));
             });
         },
-        [createAudioFileNode, createImageFileNode, createVideoFileNode, importHubItemsToCanvas, insertAssetAt, screenToCanvas],
+        [createAudioFileNode, createImageFileNode, createVideoFileNode, importHubColorLooksToCanvas, importHubItemsToCanvas, insertAssetAt, screenToCanvas],
     );
 
     const pasteAssistantImage = useCallback(
@@ -6070,6 +6208,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 }}
                 onInsertAsset={handleAssetInsert}
                 onInsertHubAsset={(item) => void importHubItemsToCanvas([item], getCanvasCenter())}
+                onInsertColorLook={(item, source, cubeText) => importHubColorLooksToCanvas([item], getCanvasCenter(), { source, cubeText })}
+                onInsertEditorialPreset={handleInsertEditorialPreset}
             />
             <section className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar
@@ -6213,7 +6353,38 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                                 )
                             }
                             renderNodeContent={(contentNode) =>
-                                contentNode.type === CanvasNodeType.Director ? (
+                                contentNode.type === CanvasNodeType.ColorLook ? (
+                                    <CanvasColorLookNode
+                                        node={contentNode}
+                                        allNodes={nodes}
+                                        connections={connections}
+                                        onUpdateMetadata={updateNodeMetadataPatch}
+                                    />
+                                ) : contentNode.type === CanvasNodeType.ColorGrading ? (
+                                    <CanvasColorGradingNode
+                                        node={contentNode}
+                                        allNodes={nodes}
+                                        connections={connections}
+                                        onUpdateMetadata={updateNodeMetadataPatch}
+                                        onBakeNodes={({ gradingNodeId, newNodes, newConnections, gradingPatch }) => {
+                                            setNodes((prev) => {
+                                                const updated = prev.map((n) =>
+                                                    n.id === gradingNodeId ? { ...n, metadata: { ...n.metadata, ...gradingPatch } } : n,
+                                                );
+                                                const next = [...updated, ...newNodes];
+                                                nodesRef.current = next;
+                                                return next;
+                                            });
+                                            setConnections((prev) => {
+                                                const next = [...prev, ...newConnections];
+                                                connectionsRef.current = next;
+                                                return next;
+                                            });
+                                            const selectable = newNodes.filter((n) => n.type === CanvasNodeType.Image).map((n) => n.id);
+                                            if (selectable.length) setSelectedNodeIds(new Set(selectable));
+                                        }}
+                                    />
+                                ) : contentNode.type === CanvasNodeType.Director ? (
                                     <CanvasDirectorNodePanel onOpen={() => setOpenDirectorNodeId(contentNode.id)} />
                                 ) : (
                                     <CanvasConfigNodePanel
@@ -6340,6 +6511,9 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     onCompositeBack={(node) => void compositeCropBackNode(node)}
                     onQaInspect={(node) => void qaInspectImageNode(node)}
                     onColorGrade={(node) => setColorGradeNodeId(node.id)}
+                    onLutGrade={(node) => setLutGradeNodeId(node.id)}
+                    onExtractColorLook={(node) => void handleExtractColorLookFromNode(node)}
+                    onVisualCampaign={(node) => setVisualCampaignNodeId(node.id)}
                     onDeconstructReference={(node) => void deconstructReferenceNode(node)}
                     onTogglePin={(node) => {
                         const result = toggleNodePinned(node.id);
@@ -6745,6 +6919,47 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     onBakeNewNode={bakeColorGradedNode}
                 />
 
+                <CanvasColorGradeDialog
+                    open={Boolean(lutGradeNodeId)}
+                    node={lutGradeNodeId ? nodeById.get(lutGradeNodeId) || null : null}
+                    onClose={() => setLutGradeNodeId(null)}
+                    onBakeSuccess={({ newNode, newConnection }) => {
+                        setNodes((prev) => {
+                            const next = [...prev, newNode];
+                            nodesRef.current = next;
+                            return next;
+                        });
+                        setConnections((prev) => {
+                            const next = [...prev, newConnection];
+                            connectionsRef.current = next;
+                            return next;
+                        });
+                        setSelectedNodeIds(new Set([newNode.id]));
+                        setSelectedConnectionId(null);
+                    }}
+                />
+
+                <CanvasVisualCampaignDialog
+                    open={Boolean(visualCampaignNodeId)}
+                    node={visualCampaignNodeId ? nodeById.get(visualCampaignNodeId) || null : null}
+                    onClose={() => setVisualCampaignNodeId(null)}
+                    onCreatedNodes={({ nodes: addedNodes, connections: addedConnections, focusNodeId, toastMessage }) => {
+                        setNodes((prev) => {
+                            const next = [...prev, ...addedNodes];
+                            nodesRef.current = next;
+                            return next;
+                        });
+                        setConnections((prev) => {
+                            const next = [...prev, ...addedConnections];
+                            connectionsRef.current = next;
+                            return next;
+                        });
+                        setSelectedNodeIds(new Set([focusNodeId]));
+                        setSelectedConnectionId(null);
+                        message.success(toastMessage);
+                    }}
+                />
+
                 <CanvasMemoryBrandModal
                     open={memoryBrandOpen}
                     onClose={() => setMemoryBrandOpen(false)}
@@ -6755,6 +6970,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     open={workflowGuideOpen}
                     onClose={() => setWorkflowGuideOpen(false)}
                     onApplyCampaignTemplate={() => void applyCampaignTemplate()}
+                    onInsertEditorialPreset={handleInsertEditorialPreset}
                     onOpenMemoryBrand={() => setMemoryBrandOpen(true)}
                     onOpenBugReport={() => setBugReportOpen(true)}
                     onFillAgentPrompt={(promptText) => {

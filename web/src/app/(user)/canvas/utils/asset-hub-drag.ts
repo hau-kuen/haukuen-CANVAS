@@ -1,4 +1,4 @@
-import type { AssetHubItem, ColorLookItem } from "@/services/api/asset-hub";
+import type { AssetHubItem, ColorLookItem, PoseItem } from "@/services/api/asset-hub";
 import type { CanvasNodeData } from "../types";
 import { isCanvasImageNodeType } from "./canvas-panorama";
 
@@ -8,6 +8,8 @@ export const ASSET_HUB_DRAG_MIME = "application/x-lan-asset-hub-items";
 export const CANVAS_ASSET_DRAG_MIME = "application/x-infinite-canvas-assets";
 /** 图库 Color Look（色调资产卡）→ 无限画布 跨窗口拖拽标准载荷 MIME */
 export const ASSET_HUB_COLOR_LOOK_DRAG_MIME = "application/x-lan-asset-hub-color-look";
+/** 图库 Pose Reference（动作参考卡）→ 无限画布 跨窗口拖拽标准载荷 MIME */
+export const ASSET_HUB_POSE_DRAG_MIME = "application/x-lan-asset-hub-pose";
 
 export type AssetHubDragPayload = {
     items: AssetHubItem[];
@@ -17,6 +19,12 @@ export type AssetHubDragPayload = {
 
 export type AssetHubColorLookDragPayload = {
     items: ColorLookItem[];
+    hubUrl?: string;
+    source?: "lan-asset-hub" | "local";
+};
+
+export type AssetHubPoseDragPayload = {
+    items: PoseItem[];
     hubUrl?: string;
     source?: "lan-asset-hub" | "local";
 };
@@ -326,6 +334,70 @@ export function writeAssetHubColorLookDragPayload(
         const first = list[0];
         const title = list.length > 1
             ? `拖入 ${list.length} 张色调卡`
+            : first.name.length > 20
+                ? `${first.name.slice(0, 20)}...`
+                : first.name;
+        attachDragBadge(dt, list.length, title);
+    }
+}
+
+export function hasAssetHubPoseDragPayload(dt: DataTransfer | null | undefined): boolean {
+    if (!dt) return false;
+    return Array.from(dt.types ?? []).includes(ASSET_HUB_POSE_DRAG_MIME);
+}
+
+export function extractAssetHubPoseDragPayload(dt: DataTransfer | null | undefined): AssetHubPoseDragPayload | null {
+    if (!dt) return null;
+    try {
+        const raw = dt.getData(ASSET_HUB_POSE_DRAG_MIME);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as {
+            source?: "lan-asset-hub" | "local";
+            hubUrl?: string;
+            pose?: PoseItem;
+            item?: PoseItem;
+            items?: PoseItem[];
+        };
+        const rawList = Array.isArray(parsed?.items)
+            ? parsed.items
+            : parsed?.pose
+                ? [parsed.pose]
+                : parsed?.item
+                    ? [parsed.item]
+                    : [];
+        const items = rawList.filter((item): item is PoseItem => Boolean(item && typeof item.id === "string" && item.id.trim()));
+        if (!items.length) return null;
+        return {
+            items,
+            ...(typeof parsed.hubUrl === "string" && parsed.hubUrl ? { hubUrl: parsed.hubUrl.replace(/\/+$/, "") } : {}),
+            ...(parsed.source ? { source: parsed.source } : {}),
+        };
+    } catch {
+        return null;
+    }
+}
+
+export function writeAssetHubPoseDragPayload(
+    dt: DataTransfer,
+    items: PoseItem | PoseItem[],
+    options?: { hubUrl?: string; source?: "lan-asset-hub" | "local" },
+) {
+    const list = (Array.isArray(items) ? items : [items]).filter((item) => Boolean(item?.id));
+    if (!list.length) return;
+    dt.effectAllowed = "copy";
+    dt.setData(
+        ASSET_HUB_POSE_DRAG_MIME,
+        JSON.stringify({
+            source: options?.source ?? "lan-asset-hub",
+            version: 1,
+            ...(options?.hubUrl ? { hubUrl: options.hubUrl.replace(/\/+$/, "") } : {}),
+            items: list,
+        }),
+    );
+    if (typeof document !== "undefined") {
+        const first = list[0];
+        const title = list.length > 1
+            ? `拖入 ${list.length} 张动作卡`
             : first.name.length > 20
                 ? `${first.name.slice(0, 20)}...`
                 : first.name;

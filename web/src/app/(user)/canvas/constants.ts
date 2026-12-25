@@ -20,6 +20,7 @@ export const NODE_DEFAULT_SIZE = {
     [CanvasNodeType.Group]: { width: 760, height: 480, title: "组" },
     [CanvasNodeType.ColorLook]: { width: 320, height: 270, title: "色调卡" },
     [CanvasNodeType.ColorGrading]: { width: 360, height: 390, title: "LUT 调色" },
+    [CanvasNodeType.PoseCard]: { width: 280, height: 330, title: "动作卡" },
 } satisfies Record<CanvasNodeType, { width: number; height: number; title: string }>;
 
 export const NODE_SPECS = {
@@ -62,6 +63,19 @@ export const NODE_SPECS = {
     [CanvasNodeType.ColorGrading]: {
         ...NODE_DEFAULT_SIZE[CanvasNodeType.ColorGrading],
         metadata: { status: "idle", intensity: 85, skinProtection: 70, subjectProtection: 65 },
+    },
+    [CanvasNodeType.PoseCard]: {
+        ...NODE_DEFAULT_SIZE[CanvasNodeType.PoseCard],
+        metadata: {
+            status: "idle",
+            poseFraming: "full_body",
+            poseCategory: "standing",
+            poseCameraAngle: "eye_level",
+            poseFocusTarget: "full_look",
+            posePrompt: "",
+            poseNotes: "",
+            poseTransferMode: "visual_and_text",
+        },
     },
 } satisfies Record<CanvasNodeType, CanvasNodeSpec>;
 

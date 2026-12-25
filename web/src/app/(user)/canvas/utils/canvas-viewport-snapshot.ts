@@ -21,6 +21,7 @@ const TYPE_COLORS: Record<CanvasNodeType, { fill: string; stroke: string; badge:
     [CanvasNodeType.Director]: { fill: "#3b0764", stroke: "#f472b6", badge: "3D" },
     [CanvasNodeType.ColorLook]: { fill: "#3f1729", stroke: "#ec4899", badge: "LUT" },
     [CanvasNodeType.ColorGrading]: { fill: "#113632", stroke: "#14b8a6", badge: "GRD" },
+    [CanvasNodeType.PoseCard]: { fill: "#0c2d48", stroke: "#38bdf8", badge: "POS" },
     [CanvasNodeType.Group]: { fill: "rgba(148, 163, 184, 0.08)", stroke: "#94a3b8", badge: "GRP" },
 };
 

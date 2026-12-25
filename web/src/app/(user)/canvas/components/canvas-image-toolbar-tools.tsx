@@ -1,11 +1,11 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Camera, Copy, Crop, FileText, LayoutGrid, Lock, LockOpen, Maximize2, Paintbrush, Palette, SlidersHorizontal, Sparkles, Upload, WandSparkles, ZoomIn } from "lucide-react";
+import { Camera, Copy, Crop, FileText, LayoutGrid, Lock, LockOpen, Maximize2, Paintbrush, Palette, PersonStanding, ScanSearch, SlidersHorizontal, Sparkles, Upload, WandSparkles, ZoomIn } from "lucide-react";
 
 import type { CanvasNodeData } from "../types";
 
-export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "lutGrade" | "extractColorLook" | "visualCampaign" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view";
+export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "poseSwap" | "toPoseCard" | "lutGrade" | "extractColorLook" | "visualCampaign" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view";
 export type ImageQuickToolId = "info" | "delete" | "saveAsset" | "download" | "edit" | "tag" | ImageNodeActionToolId;
 
 export type ImageToolHandlers = {
@@ -23,6 +23,8 @@ export type ImageToolHandlers = {
     onLutGrade?: (node: CanvasNodeData) => void;
     onExtractColorLook?: (node: CanvasNodeData) => void;
     onVisualCampaign?: (node: CanvasNodeData) => void;
+    onPoseSwap?: (node: CanvasNodeData) => void;
+    onToPoseCard?: (node: CanvasNodeData) => void;
 };
 
 export type ImageToolDefinition = {
@@ -41,12 +43,30 @@ export type ImageQuickToolsConfig = {
     showLabels: boolean;
 };
 
-export const IMAGE_QUICK_TOOLS_STORAGE_KEY = "canvas-image-quick-tools-v8";
+export const IMAGE_QUICK_TOOLS_STORAGE_KEY = "canvas-image-quick-tools-v9";
 export const PANORAMA_QUICK_TOOLS_STORAGE_KEY = "canvas-panorama-quick-tools-v1";
 
 const defaultBaseToolIds: ImageQuickToolId[] = ["info", "delete", "tag", "saveAsset", "download"];
 
 export const imageToolDefinitions: ImageToolDefinition[] = [
+    {
+        id: "poseSwap",
+        defaultVisible: true,
+        panelLabel: "换动作",
+        label: "换动作",
+        title: "锁死源人物/穿搭，选 1–4 个动作一键生成多姿态 Lookbook 套图",
+        icon: () => <PersonStanding className="size-4" />,
+        run: (node, handlers) => handlers.onPoseSwap?.(node),
+    },
+    {
+        id: "toPoseCard",
+        defaultVisible: true,
+        panelLabel: "转动作卡",
+        label: "转动作卡",
+        title: "原地提取纯解剖学动作参考卡（自动 AI 拆解骨骼重心与四维标签）",
+        icon: () => <ScanSearch className="size-4" />,
+        run: (node, handlers) => handlers.onToPoseCard?.(node),
+    },
     {
         id: "lutGrade",
         defaultVisible: true,
@@ -176,7 +196,7 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
     },
 ];
 
-export const defaultImageQuickToolIds: ImageQuickToolId[] = ["tag", "saveAsset", "lutGrade", "extractColorLook", "visualCampaign", "split", "maskEdit", "crop", "download", "view"];
+export const defaultImageQuickToolIds: ImageQuickToolId[] = ["tag", "saveAsset", "poseSwap", "toPoseCard", "lutGrade", "extractColorLook", "visualCampaign", "split", "maskEdit", "crop", "download", "view"];
 export const defaultPanoramaQuickToolIds: ImageQuickToolId[] = defaultImageQuickToolIds.filter((id) => id !== "replace");
 
 export function buildImageToolbarTools(node: CanvasNodeData, handlers: ImageToolHandlers) {

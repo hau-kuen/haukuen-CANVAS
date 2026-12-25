@@ -1,5 +1,6 @@
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { formatColorLookUpstreamPrompt } from "@/lib/color-look/cube-lut";
+import { formatPoseUpstreamPrompt } from "@/lib/pose/pose-reference";
 import { seedanceReferenceLabel } from "@/lib/seedance-video";
 import { CanvasNodeType, type CanvasAssistantReference, type CanvasConnection, type CanvasNodeData } from "../types";
 import { isCanvasImageNodeType } from "./canvas-panorama";
@@ -30,10 +31,24 @@ export function formatColorLookNodePrompt(node: CanvasNodeData): string {
     });
 }
 
+export function formatPoseNodePrompt(
+    node: CanvasNodeData,
+    options?: { includeVisualReference?: boolean; referenceLabel?: string },
+): string {
+    return formatPoseUpstreamPrompt(node.metadata ?? {}, options);
+}
+
 export function assistantReferenceContentFromNode(node: CanvasNodeData): Partial<CanvasAssistantReference> | null {
     const content = node.metadata?.content;
     if (node.type === CanvasNodeType.ColorLook) {
         const text = formatColorLookNodePrompt(node);
+        return text ? { text } : null;
+    }
+    if (node.type === CanvasNodeType.PoseCard) {
+        const includeVisualReference =
+            (node.metadata?.poseTransferMode ?? "visual_and_text") !== "text_only" &&
+            Boolean(node.metadata?.content || node.metadata?.storageKey);
+        const text = formatPoseNodePrompt(node, { includeVisualReference });
         return text ? { text } : null;
     }
     if (node.type === CanvasNodeType.Text) {
@@ -111,9 +126,15 @@ function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
                 previewSource: `${node.metadata?.primaryImageId || ""}:${node.metadata?.imageTaskResultId || ""}:${node.metadata?.storageKey || node.metadata?.content || ""}`,
                 text: node.type === CanvasNodeType.ColorLook
                     ? formatColorLookNodePrompt(node)
-                    : node.type === CanvasNodeType.Text
-                        ? node.metadata?.content || node.metadata?.prompt
-                        : undefined,
+                    : node.type === CanvasNodeType.PoseCard
+                        ? formatPoseNodePrompt(node, {
+                              includeVisualReference:
+                                  (node.metadata?.poseTransferMode ?? "visual_and_text") !== "text_only" &&
+                                  Boolean(node.metadata?.content || node.metadata?.storageKey),
+                          })
+                        : node.type === CanvasNodeType.Text
+                            ? node.metadata?.content || node.metadata?.prompt
+                            : undefined,
                 active,
             },
         ];
@@ -136,6 +157,7 @@ function resourceKind(node: CanvasNodeData): CanvasResourceKind | null {
     if (node.type === CanvasNodeType.Video && node.metadata?.content) return "video";
     if (node.type === CanvasNodeType.Audio && node.metadata?.content) return "audio";
     if (node.type === CanvasNodeType.ColorLook) return "text";
+    if (node.type === CanvasNodeType.PoseCard) return "text";
     if (node.type === CanvasNodeType.Text && (node.metadata?.content || node.metadata?.prompt)) return "text";
     return null;
 }

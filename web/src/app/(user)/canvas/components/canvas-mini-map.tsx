@@ -128,7 +128,9 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
                                         ? "#ec4899"
                                         : node.type === CanvasNodeType.ColorGrading
                                             ? "#14b8a6"
-                                            : theme.node.muted;
+                                            : node.type === CanvasNodeType.PoseCard
+                                                ? "#0ea5e9"
+                                                : theme.node.muted;
                     return (
                         <div
                             key={node.id}

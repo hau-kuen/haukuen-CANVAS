@@ -5,9 +5,17 @@ import type {
     ColorLookPaletteEntry,
     ColorLookPaletteRole,
 } from "@/lib/color-look/cube-lut";
+import type {
+    PoseCameraAngle,
+    PoseCategory,
+    PoseFocusTarget,
+    PoseFraming,
+    PoseItem,
+} from "@/lib/pose/pose-reference";
 import { useUserStore } from "@/stores/use-user-store";
 
 export type { ColorLookItem, ColorLookLutSource, ColorLookPaletteEntry, ColorLookPaletteRole };
+export type { PoseCameraAngle, PoseCategory, PoseFocusTarget, PoseFraming, PoseItem };
 
 export type AssetHubStatus = {
     enabled: boolean;
@@ -471,4 +479,138 @@ export async function deleteAssetHubColorLook(
 ): Promise<{ ok: true }> {
     const authToken = resolveAuthToken(token);
     return apiDelete<{ ok: true }>(`/api/v1/asset-hub/color-looks/${encodeURIComponent(id)}`, authToken, signal);
+}
+
+export type PoseQuery = {
+    keyword?: string;
+    framing?: PoseFraming;
+    poseCategory?: PoseCategory;
+    cameraAngle?: PoseCameraAngle;
+    focusTarget?: PoseFocusTarget;
+    assetId?: string;
+    limit?: number;
+};
+
+export type UpsertPoseInput = {
+    assetId?: string;
+    assetSha256?: string;
+    name?: string;
+    framing?: PoseFraming;
+    poseCategory?: PoseCategory;
+    cameraAngle?: PoseCameraAngle;
+    focusTarget?: PoseFocusTarget;
+    posePrompt?: string;
+    notes?: string;
+    tags?: string[];
+    width?: number | null;
+    height?: number | null;
+};
+
+export type UpdatePoseInput = Partial<UpsertPoseInput>;
+
+function unwrapPoseItem(data: { pose?: PoseItem; item?: PoseItem } | PoseItem): PoseItem {
+    if (data && typeof data === "object") {
+        if ("pose" in data && data.pose) return data.pose;
+        if ("item" in data && data.item) return data.item;
+    }
+    return data as PoseItem;
+}
+
+export function assetHubPoseThumbUrl(pose: Pick<PoseItem, "assetId" | "thumbProxyUrl">): string {
+    if (pose.thumbProxyUrl) return pose.thumbProxyUrl;
+    if (pose.assetId) return `/api/asset-hub/assets/${encodeURIComponent(pose.assetId)}/thumb`;
+    return "";
+}
+
+export async function fetchAssetHubPoses(
+    query: PoseQuery = {},
+    signal?: AbortSignal,
+    token?: string,
+): Promise<PoseItem[]> {
+    const authToken = resolveAuthToken(token);
+    const data = await apiGet<{ items?: PoseItem[] } | PoseItem[]>(
+        "/api/v1/asset-hub/poses",
+        compactApiParams({
+            keyword: query.keyword?.trim() || undefined,
+            framing: query.framing || undefined,
+            poseCategory: query.poseCategory || undefined,
+            cameraAngle: query.cameraAngle || undefined,
+            focusTarget: query.focusTarget || undefined,
+            assetId: query.assetId?.trim() || undefined,
+            limit: query.limit,
+        }),
+        authToken,
+    );
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    return Array.isArray(data) ? data : (data?.items ?? []);
+}
+
+export async function fetchAssetHubPose(
+    id: string,
+    signal?: AbortSignal,
+    token?: string,
+): Promise<PoseItem> {
+    const authToken = resolveAuthToken(token);
+    const data = await apiGet<{ pose?: PoseItem; item?: PoseItem } | PoseItem>(
+        `/api/v1/asset-hub/poses/${encodeURIComponent(id)}`,
+        undefined,
+        authToken,
+    );
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    return unwrapPoseItem(data);
+}
+
+export async function upsertAssetHubPose(
+    input: UpsertPoseInput,
+    signal?: AbortSignal,
+    token?: string,
+): Promise<PoseItem> {
+    const authToken = resolveAuthToken(token);
+    const data = await apiPost<{ pose?: PoseItem; item?: PoseItem } | PoseItem>(
+        "/api/v1/asset-hub/poses",
+        input,
+        authToken,
+    );
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    return unwrapPoseItem(data);
+}
+
+export async function batchUpsertAssetHubPoses(
+    items: UpsertPoseInput[],
+    signal?: AbortSignal,
+    token?: string,
+): Promise<PoseItem[]> {
+    const authToken = resolveAuthToken(token);
+    const data = await apiPost<{ items?: PoseItem[] } | PoseItem[]>(
+        "/api/v1/asset-hub/poses/batch",
+        { items },
+        authToken,
+    );
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    return Array.isArray(data) ? data : (data?.items ?? []);
+}
+
+export async function updateAssetHubPose(
+    id: string,
+    patch: UpdatePoseInput,
+    signal?: AbortSignal,
+    token?: string,
+): Promise<PoseItem> {
+    const authToken = resolveAuthToken(token);
+    const data = await apiPatch<{ pose?: PoseItem; item?: PoseItem } | PoseItem>(
+        `/api/v1/asset-hub/poses/${encodeURIComponent(id)}`,
+        patch,
+        authToken,
+        signal,
+    );
+    return unwrapPoseItem(data);
+}
+
+export async function deleteAssetHubPose(
+    id: string,
+    signal?: AbortSignal,
+    token?: string,
+): Promise<{ ok: true }> {
+    const authToken = resolveAuthToken(token);
+    return apiDelete<{ ok: true }>(`/api/v1/asset-hub/poses/${encodeURIComponent(id)}`, authToken, signal);
 }

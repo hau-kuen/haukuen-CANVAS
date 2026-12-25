@@ -20,6 +20,7 @@ import {
     Palette,
     PanelRightClose,
     Pencil,
+    PersonStanding,
     PlugZap,
     Plus,
     RotateCcw,
@@ -93,6 +94,7 @@ const ASSISTANT_NODE_TYPE_META = {
     [CanvasNodeType.Director]: { Icon: Clapperboard, label: "导演台" },
     [CanvasNodeType.ColorLook]: { Icon: Palette, label: "色调卡" },
     [CanvasNodeType.ColorGrading]: { Icon: SlidersHorizontal, label: "LUT 调色" },
+    [CanvasNodeType.PoseCard]: { Icon: PersonStanding, label: "动作卡" },
     [CanvasNodeType.Group]: { Icon: Group, label: "组" },
 };
 const ASSISTANT_NODE_STATUS_COLOR: Record<string, string> = {

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import dynamic from "next/dynamic";
 import { useParams, useRouter } from "next/navigation";
-import { ChevronLeft, ChevronRight, Download, Globe2, Home, ImageIcon, Images, Layers3, List, Maximize, Menu, Bot, Music2, PanelLeftClose, PanelLeftOpen, Pause, Play, Plus, Redo2, Settings2, SlidersHorizontal, Trash2, Undo2, Upload, Video, Volume2, VolumeX, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Globe2, Home, ImageIcon, Images, Layers3, List, Maximize, Menu, Bot, Music2, PanelLeftClose, PanelLeftOpen, Pause, PersonStanding, Play, Plus, Redo2, Settings2, SlidersHorizontal, Trash2, Undo2, Upload, Video, Volume2, VolumeX, X } from "lucide-react";
 import { saveAs } from "file-saver";
 
 import { deleteCanvasProjects, stopCanvasTask } from "@/services/api/canvas-tasks";
@@ -30,13 +30,15 @@ import { parseBrandPalette } from "@/services/api/user-memory";
 import { isKIEKlingV3Config, kieKlingOmniVariant } from "@/components/video-settings-panel";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { fetchTeamAssets, uploadTeamAssetJSON } from "@/services/api/team-assets";
-import { getCachedAssetHubStatus, importAssetFromHub, subscribeAssetHubStatus, type AssetHubItem, type ColorLookItem } from "@/services/api/asset-hub";
+import { getCachedAssetHubStatus, importAssetFromHub, subscribeAssetHubStatus, type AssetHubItem, type ColorLookItem, type PoseItem } from "@/services/api/asset-hub";
 import { buildColorLookNodeFromItem, COLOR_LOOK_DEFAULT_SIZE } from "@/lib/color-look/color-look-nodes";
-import { buildLocalColorLookItem, extractColorLookFromImageBlob, readCanvasImageBlob } from "@/lib/color-look/canvas-color-look";
+import { blobToDataUrl, buildLocalColorLookItem, extractColorLookFromImageBlob, readCanvasImageBlob } from "@/lib/color-look/canvas-color-look";
+import { analyzePoseWithVlm } from "@/lib/pose/canvas-pose-actions";
+import { POSE_CARD_DEFAULT_SIZE, buildPoseCardNode, buildPoseCardNodeFromItem } from "@/lib/pose/pose-reference";
 import { useColorLookStore } from "@/stores/use-color-look-store";
 import { CanvasAssetHubSaveDialog } from "../components/canvas-asset-hub-save-dialog";
 import { useAssetHubInbox } from "../hooks/use-asset-hub-inbox";
-import { buildCanvasDragItemsForNodes, extractAssetHubColorLookDragPayload, extractAssetHubDragPayload, extractAssetHubIdsFromDataTransfer, writeCanvasNodesDragPayload } from "../utils/asset-hub-drag";
+import { buildCanvasDragItemsForNodes, extractAssetHubColorLookDragPayload, extractAssetHubDragPayload, extractAssetHubIdsFromDataTransfer, extractAssetHubPoseDragPayload, writeCanvasNodesDragPayload } from "../utils/asset-hub-drag";
 import { buildEditorialWorkflowPresetNodes, type EditorialWorkflowPresetId } from "../utils/canvas-visual-campaign";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useMemoryBrandStore } from "@/stores/use-memory-brand-store";
@@ -80,6 +82,8 @@ import { CanvasNodeAngleDialog, type CanvasImageAngleParams } from "../component
 import { CanvasColorGradeDialog } from "../components/canvas-color-grade-dialog";
 import { CanvasColorGradingNode } from "../components/canvas-color-grading-node";
 import { CanvasColorLookNode } from "../components/canvas-color-look-node";
+import { CanvasPoseCardNode } from "../components/canvas-pose-card-node";
+import { CanvasPoseSwapDialog } from "../components/canvas-pose-swap-dialog";
 import { CanvasNodeColorGradeDialog } from "../components/canvas-node-color-grade-dialog";
 import { CanvasVisualCampaignDialog } from "../components/canvas-visual-campaign-dialog";
 import { CanvasNodeCropDialog, type CanvasImageCropRect } from "../components/canvas-node-crop-dialog";
@@ -284,6 +288,7 @@ function ConnectionCreateMenu({ pending, onCreate, onClose }: { pending: Pending
                 <ConnectionCreateOption theme={theme} icon={<Globe2 className="size-5" />} title="全景图" description="文生全景、图生全景" onClick={() => onCreate(CanvasNodeType.Panorama)} />
                 <ConnectionCreateOption theme={theme} icon={<Layers3 className="size-5" />} title="3D 导演台" description="3D场景、角色、机位" onClick={() => onCreate(CanvasNodeType.Director)} />
                 <ConnectionCreateOption theme={theme} icon={<SlidersHorizontal className="size-5" />} title="LUT 调色" description="非破坏性 3D LUT 实时调色" onClick={() => onCreate(CanvasNodeType.ColorGrading)} />
+                <ConnectionCreateOption theme={theme} icon={<PersonStanding className="size-5" />} title="动作卡" description="双锁防串图姿态参考卡" onClick={() => onCreate(CanvasNodeType.PoseCard)} />
                 <ConnectionCreateOption theme={theme} icon={<Settings2 className="size-5" />} title="配置节点" description="模型、尺寸、数量和输入顺序" onClick={() => onCreate(CanvasNodeType.Config)} />
             </div>
         </div>
@@ -342,6 +347,7 @@ function NodeCreateMenu({
                 <ConnectionCreateOption theme={theme} icon={<Globe2 className="size-5" />} title="全景图" description="文生全景、图生全景" onClick={() => onCreate(CanvasNodeType.Panorama)} />
                 <ConnectionCreateOption theme={theme} icon={<Layers3 className="size-5" />} title="3D 导演台" description="3D场景、角色、机位" onClick={() => onCreate(CanvasNodeType.Director)} />
                 <ConnectionCreateOption theme={theme} icon={<SlidersHorizontal className="size-5" />} title="LUT 调色" description="非破坏性 3D LUT 实时调色" onClick={() => onCreate(CanvasNodeType.ColorGrading)} />
+                <ConnectionCreateOption theme={theme} icon={<PersonStanding className="size-5" />} title="动作卡" description="双锁防串图姿态参考卡" onClick={() => onCreate(CanvasNodeType.PoseCard)} />
                 <ConnectionCreateOption theme={theme} icon={<Settings2 className="size-5" />} title="配置节点" description="模型、尺寸、数量和输入顺序" onClick={() => onCreate(CanvasNodeType.Config)} />
                 <div className="mb-2 mt-3 flex items-center justify-between px-1">
                     <span className="text-sm font-medium" style={{ color: theme.node.muted }}>添加资源</span>
@@ -477,6 +483,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
     const [colorGradeNodeId, setColorGradeNodeId] = useState<string | null>(null);
     const [lutGradeNodeId, setLutGradeNodeId] = useState<string | null>(null);
     const [visualCampaignNodeId, setVisualCampaignNodeId] = useState<string | null>(null);
+    const [poseSwapNodeId, setPoseSwapNodeId] = useState<string | null>(null);
     const [memoryBrandOpen, setMemoryBrandOpen] = useState(false);
     const [workflowGuideOpen, setWorkflowGuideOpen] = useState(false);
     const [deconstructModal, setDeconstructModal] = useState<{ nodeId: string; result: DeconstructedReferenceResult } | null>(null);
@@ -1037,7 +1044,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             setConnections((prev) => [...prev, { id: nanoid(), ...connection }]);
             setSelectedNodeIds(new Set([newNode.id]));
             setSelectedConnectionId(null);
-            if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio && type !== CanvasNodeType.Director && type !== CanvasNodeType.ColorLook && type !== CanvasNodeType.ColorGrading) setDialogNodeId(newNode.id);
+            if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio && type !== CanvasNodeType.Director && type !== CanvasNodeType.ColorLook && type !== CanvasNodeType.ColorGrading && type !== CanvasNodeType.PoseCard) setDialogNodeId(newNode.id);
             setPendingConnectionCreate(null);
             setConnecting(null);
         },
@@ -1320,7 +1327,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             setNodes((prev) => [...prev, newNode]);
             setSelectedNodeIds(new Set([newNode.id]));
             setSelectedConnectionId(null);
-            if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio && type !== CanvasNodeType.Director && type !== CanvasNodeType.ColorLook && type !== CanvasNodeType.ColorGrading) setDialogNodeId(newNode.id);
+            if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio && type !== CanvasNodeType.Director && type !== CanvasNodeType.ColorLook && type !== CanvasNodeType.ColorGrading && type !== CanvasNodeType.PoseCard) setDialogNodeId(newNode.id);
         },
         [effectiveConfig.audioWorkflowRef, effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.imageWorkflowRef, effectiveConfig.model, effectiveConfig.size, effectiveConfig.videoWorkflowRef, getCanvasCenter],
     );
@@ -2741,6 +2748,121 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
         [message],
     );
 
+    const importHubPosesToCanvas = useCallback(
+        async (items: PoseItem[], position: Position) => {
+            if (!items.length) return;
+            const token = useUserStore.getState().token;
+            const gap = 28;
+            const hideLoading = items.some((it) => Boolean(it.assetId && token))
+                ? message.loading(items.length > 1 ? `正在导入 ${items.length} 张动作参考卡…` : "正在导入动作参考卡…", 0)
+                : null;
+            try {
+                const createdNodes = await Promise.all(
+                    items.map(async (item, idx) => {
+                        const offsetCenter: Position = {
+                            x: position.x + idx * (POSE_CARD_DEFAULT_SIZE.width + gap),
+                            y: position.y,
+                        };
+                        let storageKey: string | undefined;
+                        let previewUrl: string | undefined;
+                        let mimeType: string | undefined;
+                        if (item.assetId && token) {
+                            try {
+                                const imported = await importAssetFromHub(token, {
+                                    assetId: item.assetId,
+                                    projectId,
+                                    projectTitle: currentProject?.title || "",
+                                });
+                                storageKey = imported.storageKey || undefined;
+                                previewUrl = imported.url || undefined;
+                                mimeType = imported.mimeType || undefined;
+                            } catch {
+                                previewUrl = item.fileProxyUrl || item.thumbProxyUrl || undefined;
+                            }
+                        } else {
+                            previewUrl = item.fileProxyUrl || item.thumbProxyUrl || undefined;
+                        }
+                        return buildPoseCardNodeFromItem(item, offsetCenter, {
+                            storageKey,
+                            previewUrl,
+                            mimeType,
+                            transferMode: previewUrl || storageKey ? "visual_and_text" : "text_only",
+                            source: "hub",
+                        });
+                    }),
+                );
+                setNodes((prev) => {
+                    const next = [...prev, ...createdNodes];
+                    nodesRef.current = next;
+                    return next;
+                });
+                setSelectedNodeIds(new Set(createdNodes.map((n) => n.id)));
+                setSelectedConnectionId(null);
+                message.success(
+                    createdNodes.length > 1
+                        ? `已放置 ${createdNodes.length} 张动作参考卡`
+                        : `已将动作卡「${createdNodes[0].title}」放入画布`,
+                );
+            } finally {
+                hideLoading?.();
+            }
+        },
+        [currentProject?.title, message, projectId],
+    );
+
+    const handleCreatePoseCardFromNode = useCallback(
+        async (sourceNode: CanvasNodeData) => {
+            if (!isCanvasImageNodeType(sourceNode.type) || (!sourceNode.metadata?.content && !sourceNode.metadata?.storageKey)) {
+                message.warning("当前图片节点缺少可用图片资源");
+                return;
+            }
+            const center: Position = {
+                x: Math.round(sourceNode.position.x + sourceNode.width + 120 + POSE_CARD_DEFAULT_SIZE.width / 2),
+                y: Math.round(sourceNode.position.y + sourceNode.height / 2),
+            };
+            const poseNode = buildPoseCardNode(center, {
+                name: sourceNode.title?.trim() ? `${sourceNode.title.trim()} · 动作` : "动作参考卡",
+                poseAssetId: sourceNode.metadata?.hubAssetId,
+                poseAssetSha256: sourceNode.metadata?.hubSha256,
+                source: "local",
+                poseTransferMode: "visual_and_text",
+                storageKey: sourceNode.metadata?.storageKey,
+                content: sourceNode.metadata?.content,
+                mimeType: sourceNode.metadata?.mimeType,
+                naturalWidth: sourceNode.metadata?.naturalWidth ?? Math.round(sourceNode.width),
+                naturalHeight: sourceNode.metadata?.naturalHeight ?? Math.round(sourceNode.height),
+                status: "loading",
+            });
+            setNodes((prev) => {
+                const next = [...prev, poseNode];
+                nodesRef.current = next;
+                return next;
+            });
+            setSelectedNodeIds(new Set([poseNode.id]));
+            setSelectedConnectionId(null);
+
+            try {
+                const blob = await readCanvasImageBlob(sourceNode.metadata?.storageKey, sourceNode.metadata?.content);
+                const dataUrl = await blobToDataUrl(blob);
+                const analyzed = await analyzePoseWithVlm(dataUrl);
+                updateNodeMetadataPatch(poseNode.id, {
+                    poseFraming: analyzed.framing,
+                    poseCategory: analyzed.poseCategory,
+                    poseCameraAngle: analyzed.cameraAngle,
+                    poseFocusTarget: analyzed.focusTarget,
+                    posePrompt: analyzed.posePrompt,
+                    poseNotes: analyzed.notes,
+                    status: "success",
+                });
+                message.success("已提取动作卡并完成纯解剖学骨骼拆解");
+            } catch {
+                updateNodeMetadataPatch(poseNode.id, { status: "success" });
+                message.info("已生成动作参考卡，可点击「AI 拆解」或手动填写纯姿态描述");
+            }
+        },
+        [message, updateNodeMetadataPatch],
+    );
+
     const handleInsertEditorialPreset = useCallback(
         (presetId: EditorialWorkflowPresetId) => {
             const center = getCanvasCenter();
@@ -3820,6 +3942,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 });
                 return;
             }
+            const posePayload = extractAssetHubPoseDragPayload(event.dataTransfer);
+            if (posePayload?.items?.length) {
+                void importHubPosesToCanvas(posePayload.items, dropPos);
+                return;
+            }
             const hubPayload = extractAssetHubDragPayload(event.dataTransfer);
             if (hubPayload?.items?.length) {
                 void importHubItemsToCanvas(hubPayload.items, dropPos);
@@ -3847,7 +3974,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     : item.type.startsWith("video/") ? createVideoFileNode(item, nextPosition) : createImageFileNode(item, nextPosition, files.length === 1));
             });
         },
-        [createAudioFileNode, createImageFileNode, createVideoFileNode, importHubColorLooksToCanvas, importHubItemsToCanvas, insertAssetAt, screenToCanvas],
+        [createAudioFileNode, createImageFileNode, createVideoFileNode, importHubColorLooksToCanvas, importHubItemsToCanvas, importHubPosesToCanvas, insertAssetAt, screenToCanvas],
     );
 
     const pasteAssistantImage = useCallback(
@@ -3913,8 +4040,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
             }
             const sourceTextContent = sourceNode?.type === CanvasNodeType.Text ? sourceNode.metadata?.content?.trim() || "" : "";
             const editingTextNode = mode === "text" && Boolean(sourceTextContent) && !overwriteExisting;
-            const generationContext = draftTaskId ? buildNodeGenerationContext(nodeId, [], [], prompt) : await hydrateNodeGenerationContext(
-                buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt),
+            const generationContext = draftTaskId ? buildNodeGenerationContext(nodeId, [], [], prompt, { model: generationConfig.model }) : await hydrateNodeGenerationContext(
+                buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt, { model: generationConfig.model }),
             );
             const effectivePrompt = generationContext.prompt.trim();
             const requestPrompt =
@@ -5913,7 +6040,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 return;
             }
 
-            const context = hasSavedImageMetadata ? null : await hydrateNodeGenerationContext(buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, sourceNode.metadata?.prompt || node.metadata?.prompt || ""));
+            const context = hasSavedImageMetadata ? null : await hydrateNodeGenerationContext(buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, sourceNode.metadata?.prompt || node.metadata?.prompt || "", { model: generationConfig.model }));
             const prompt = (isPanorama ? savedImageMetadata?.panoramaFinalPrompt || "" : savedImageMetadata?.prompt || context?.prompt || "").trim();
             const requestPrompt = isPanorama ? prompt : applyCameraPrompt(prompt, savedImageMetadata?.cameraControl || node.metadata?.cameraControl);
             if (!prompt && !retryWorkflowRef && !(node.type === CanvasNodeType.Video && isAutoDLConfig(generationConfig))) {
@@ -6209,6 +6336,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                 onInsertAsset={handleAssetInsert}
                 onInsertHubAsset={(item) => void importHubItemsToCanvas([item], getCanvasCenter())}
                 onInsertColorLook={(item, source, cubeText) => importHubColorLooksToCanvas([item], getCanvasCenter(), { source, cubeText })}
+                onInsertPose={(item) => void importHubPosesToCanvas([item], getCanvasCenter())}
                 onInsertEditorialPreset={handleInsertEditorialPreset}
             />
             <section className="relative min-w-0 flex-1 overflow-hidden">
@@ -6384,6 +6512,11 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                                             if (selectable.length) setSelectedNodeIds(new Set(selectable));
                                         }}
                                     />
+                                ) : contentNode.type === CanvasNodeType.PoseCard ? (
+                                    <CanvasPoseCardNode
+                                        node={contentNode}
+                                        onUpdateMetadata={updateNodeMetadataPatch}
+                                    />
                                 ) : contentNode.type === CanvasNodeType.Director ? (
                                     <CanvasDirectorNodePanel onOpen={() => setOpenDirectorNodeId(contentNode.id)} />
                                 ) : (
@@ -6514,6 +6647,8 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     onLutGrade={(node) => setLutGradeNodeId(node.id)}
                     onExtractColorLook={(node) => void handleExtractColorLookFromNode(node)}
                     onVisualCampaign={(node) => setVisualCampaignNodeId(node.id)}
+                    onPoseSwap={(node) => setPoseSwapNodeId(node.id)}
+                    onToPoseCard={(node) => void handleCreatePoseCardFromNode(node)}
                     onDeconstructReference={(node) => void deconstructReferenceNode(node)}
                     onTogglePin={(node) => {
                         const result = toggleNodePinned(node.id);
@@ -6943,6 +7078,30 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
                     open={Boolean(visualCampaignNodeId)}
                     node={visualCampaignNodeId ? nodeById.get(visualCampaignNodeId) || null : null}
                     onClose={() => setVisualCampaignNodeId(null)}
+                    onCreatedNodes={({ nodes: addedNodes, connections: addedConnections, focusNodeId, toastMessage }) => {
+                        setNodes((prev) => {
+                            const next = [...prev, ...addedNodes];
+                            nodesRef.current = next;
+                            return next;
+                        });
+                        setConnections((prev) => {
+                            const next = [...prev, ...addedConnections];
+                            connectionsRef.current = next;
+                            return next;
+                        });
+                        setSelectedNodeIds(new Set([focusNodeId]));
+                        setSelectedConnectionId(null);
+                        message.success(toastMessage);
+                    }}
+                />
+
+                <CanvasPoseSwapDialog
+                    open={Boolean(poseSwapNodeId)}
+                    node={poseSwapNodeId ? nodeById.get(poseSwapNodeId) || null : null}
+                    allNodes={nodes}
+                    projectId={projectId}
+                    projectTitle={currentProject?.title || ""}
+                    onClose={() => setPoseSwapNodeId(null)}
                     onCreatedNodes={({ nodes: addedNodes, connections: addedConnections, focusNodeId, toastMessage }) => {
                         setNodes((prev) => {
                             const next = [...prev, ...addedNodes];

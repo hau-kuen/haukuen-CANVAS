@@ -20,6 +20,7 @@ export enum CanvasNodeType {
     Group = "group",
     ColorLook = "color_look",
     ColorGrading = "color_grading",
+    PoseCard = "pose_card",
 }
 
 export type CanvasNodeStatus = "idle" | "success" | "loading" | "stopping" | "stopped" | "error";
@@ -210,6 +211,17 @@ export type CanvasNodeMetadata = {
     subjectProtection?: number;
     isSubjectMask?: boolean;
     background?: string;
+    // Pose Reference 动作参考卡节点字段
+    poseId?: string;
+    poseAssetId?: string;
+    poseAssetSha256?: string;
+    poseFraming?: import("@/lib/pose/pose-reference").PoseFraming;
+    poseCategory?: import("@/lib/pose/pose-reference").PoseCategory;
+    poseCameraAngle?: import("@/lib/pose/pose-reference").PoseCameraAngle;
+    poseFocusTarget?: import("@/lib/pose/pose-reference").PoseFocusTarget;
+    posePrompt?: string;
+    poseNotes?: string;
+    poseTransferMode?: import("@/lib/pose/pose-reference").PoseTransferMode;
 };
 
 export type CanvasDirectorPanorama = {

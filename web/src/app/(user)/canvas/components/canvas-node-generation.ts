@@ -1,11 +1,13 @@
 import type { ChatCompletionMessage } from "@/services/api/image";
 import { renderColorLookSwatchDataUrl } from "@/lib/color-look/cube-lut";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
+import { formatPoseUpstreamPrompt } from "@/lib/pose/pose-reference";
 import { seedanceReferenceLabel } from "@/lib/seedance-video";
+import { isSoulImageModel } from "@/lib/soul-outfit";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { VideoElementItem, VideoElementReference, VideoMultiPromptItem } from "@/stores/use-config-store";
-import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "../types";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "../types";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 import { formatColorLookNodePrompt, getGenerationResourceNodes } from "../utils/canvas-resource-references";
 
@@ -30,24 +32,28 @@ export type NodeGenerationInput = {
     title: string;
     text?: string;
     extraReferenceImage?: ReferenceImage;
+    poseMeta?: CanvasNodeMetadata;
+    poseVisualReference?: boolean;
     image?: ReferenceImage;
     video?: ReferenceVideo;
     audio?: ReferenceAudio;
 };
 
-export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string): NodeGenerationContext {
-    const inputs = buildNodeGenerationInputs(nodeId, nodes, connections);
+export function buildNodeGenerationContext(
+    nodeId: string,
+    nodes: CanvasNodeData[],
+    connections: CanvasConnection[],
+    prompt: string,
+    options?: { model?: string },
+): NodeGenerationContext {
     const sourceNode = nodes.find((node) => node.id === nodeId);
+    const targetModel = options?.model || (typeof sourceNode?.metadata?.model === "string" ? sourceNode.metadata.model : "");
+    const inputs = buildNodeGenerationInputs(nodeId, nodes, connections, targetModel);
     if (sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
         return buildComposerGenerationContext(inputs, prompt, sourceNode);
     }
 
     const advanced = buildCanvasVideoAdvancedContext(sourceNode, inputs);
-    const upstreamText = sourceNode?.metadata?.excludeUpstreamText? "": inputs
-            .filter((input) => !advanced.textNodeIds.has(input.nodeId))
-            .map((input) => input.text)
-            .filter(Boolean)
-            .join("\n\n");
     const referenceImages = [
         ...inputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image)),
         ...inputs.filter((input) => !advanced.textNodeIds.has(input.nodeId)).map((input) => input.extraReferenceImage).filter((image): image is ReferenceImage => Boolean(image)),
@@ -57,10 +63,20 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     const frameReferences = readFrameReferences(sourceNode, inputs);
     const frameNodeIds = new Set([frameReferences.firstFrame?.id, frameReferences.lastFrame?.id].filter((id): id is string => Boolean(id)));
     const effectiveReferenceImages = referenceImages.filter((image) => !frameNodeIds.has(image.id));
+    const finalReferenceImages = [...advanced.klingImageReferences, ...effectiveReferenceImages];
+    const refIndexById = new Map(finalReferenceImages.map((image, index) => [image.id, index]));
+
+    const upstreamText = sourceNode?.metadata?.excludeUpstreamText
+        ? ""
+        : inputs
+              .filter((input) => !advanced.textNodeIds.has(input.nodeId))
+              .map((input) => resolveInputText(input, refIndexById))
+              .filter(Boolean)
+              .join("\n\n");
 
     return {
         prompt: upstreamText ? `${prompt}\n\n${upstreamText}` : prompt,
-        referenceImages: [...advanced.klingImageReferences, ...effectiveReferenceImages],
+        referenceImages: finalReferenceImages,
         firstFrame: frameReferences.firstFrame,
         lastFrame: frameReferences.lastFrame,
         referenceVideos,
@@ -74,12 +90,23 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     };
 }
 
+function resolveInputText(input: NodeGenerationInput, refIndexById: Map<string, number>): string {
+    if (input.poseMeta) {
+        const refIndex = input.extraReferenceImage ? refIndexById.get(input.extraReferenceImage.id) : undefined;
+        return formatPoseUpstreamPrompt(input.poseMeta, {
+            includeVisualReference: Boolean(input.poseVisualReference && refIndex !== undefined),
+            referenceLabel: refIndex !== undefined ? imageReferenceLabel(refIndex) : undefined,
+        });
+    }
+    return input.text || "";
+}
+
 function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: string, sourceNode?: CanvasNodeData): NodeGenerationContext {
     const advanced = buildCanvasVideoAdvancedContext(sourceNode, inputs);
     const inputByNodeId = new Map(inputs.map((input) => [input.nodeId, input]));
     const selectedInputs: NodeGenerationInput[] = [];
     const labelByNodeId = new Map<string, string>();
-    const textBlocks: string[] = [];
+    const selectedTextInputs: Array<{ label: string; input: NodeGenerationInput }> = [];
     const counts = { image: 0, video: 0, audio: 0, text: 0 };
     let hasToken = false;
     let lastIndex = 0;
@@ -95,8 +122,12 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
             if (!label) {
                 label = generationLabel(input.type, counts[input.type]++);
                 labelByNodeId.set(input.nodeId, label);
-                if (input.type === "text") textBlocks.push(`【${label}】\n${input.text || ""}`);
-                else selectedInputs.push(input);
+                if (input.type === "text") {
+                    selectedTextInputs.push({ label, input });
+                    if (input.extraReferenceImage) selectedInputs.push(input);
+                } else {
+                    selectedInputs.push(input);
+                }
             }
             nextPrompt += input.type === "text" ? `【${label}】` : label;
         }
@@ -104,7 +135,6 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
     }
 
     nextPrompt += prompt.slice(lastIndex);
-    if (textBlocks.length) nextPrompt = `${nextPrompt.trim()}\n\n${textBlocks.join("\n\n")}`;
     const referenceImages = [
         ...selectedInputs.filter((input) => !advanced.referenceNodeIds.has(input.nodeId)).map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image)),
         ...selectedInputs.filter((input) => !advanced.textNodeIds.has(input.nodeId)).map((input) => input.extraReferenceImage).filter((image): image is ReferenceImage => Boolean(image)),
@@ -114,6 +144,10 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
     const frameReferences = readFrameReferences(sourceNode, inputs);
     const frameNodeIds = new Set([frameReferences.firstFrame?.id, frameReferences.lastFrame?.id].filter((id): id is string => Boolean(id)));
     const effectiveReferenceImages = referenceImages.filter((image) => !frameNodeIds.has(image.id));
+    const finalReferenceImages = [...advanced.klingImageReferences, ...effectiveReferenceImages];
+    const refIndexById = new Map(finalReferenceImages.map((image, index) => [image.id, index]));
+    const textBlocks = selectedTextInputs.map(({ label, input }) => `【${label}】\n${resolveInputText(input, refIndexById)}`);
+    if (textBlocks.length) nextPrompt = `${nextPrompt.trim()}\n\n${textBlocks.join("\n\n")}`;
 
     if (!hasToken) {
         return {
@@ -134,7 +168,7 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
 
     return {
         prompt: nextPrompt,
-        referenceImages: [...advanced.klingImageReferences, ...effectiveReferenceImages],
+        referenceImages: finalReferenceImages,
         firstFrame: frameReferences.firstFrame,
         lastFrame: frameReferences.lastFrame,
         referenceVideos,
@@ -198,8 +232,42 @@ function inputToElementReference(input: NodeGenerationInput | undefined): VideoE
     return null;
 }
 
-export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationInput[] {
+export function buildNodeGenerationInputs(
+    nodeId: string,
+    nodes: CanvasNodeData[],
+    connections: CanvasConnection[],
+    targetModel = "",
+): NodeGenerationInput[] {
     return getGenerationResourceNodes(nodeId, nodes, connections).flatMap((node): NodeGenerationInput[] => {
+        if (node.type === CanvasNodeType.PoseCard) {
+            const meta = node.metadata ?? {};
+            const hasImage = Boolean(meta.storageKey || meta.content);
+            const isSoulTarget = Boolean(targetModel && isSoulImageModel(targetModel));
+            const wantsVisual = !isSoulTarget && (meta.poseTransferMode ?? "visual_and_text") !== "text_only";
+            const includeVisualReference = Boolean(hasImage && wantsVisual);
+            const extraReferenceImage: ReferenceImage | undefined = includeVisualReference
+                ? {
+                      id: `${node.id}:pose`,
+                      name: `${meta.name || node.title || "动作参考"}.png`,
+                      type: meta.mimeType || "image/png",
+                      dataUrl: meta.content || "",
+                      storageKey: meta.storageKey,
+                  }
+                : undefined;
+            const text = formatPoseUpstreamPrompt(meta, { includeVisualReference });
+            if (!text && !extraReferenceImage) return [];
+            return [
+                {
+                    nodeId: node.id,
+                    type: "text" as const,
+                    title: node.title,
+                    text,
+                    poseMeta: meta,
+                    poseVisualReference: includeVisualReference,
+                    ...(extraReferenceImage ? { extraReferenceImage } : {}),
+                },
+            ];
+        }
         if (node.type === CanvasNodeType.ColorLook) {
             const text = formatColorLookNodePrompt(node);
             if (!text) return [];

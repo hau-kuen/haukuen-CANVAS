@@ -4,33 +4,51 @@ import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type 
 import { useParams } from "next/navigation";
 import { App, Empty, Input, Pagination, Select, Spin, TreeSelect } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, ChevronRight, Clapperboard, ExternalLink, Eye, FileText, Group, Image as ImageIcon, LoaderCircle, Music2, Palette, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Sparkles, Sun, Type, Upload, Video } from "lucide-react";
+import { BookOpen, ChevronRight, Clapperboard, ExternalLink, Eye, FileText, Group, Image as ImageIcon, LoaderCircle, Music2, Palette, PersonStanding, Plus, RefreshCw, RotateCcw, Search, Settings2, SlidersHorizontal, Sparkles, Sun, Type, Upload, Video } from "lucide-react";
 import { motion } from "motion/react";
 
 import { AssetFormModal } from "@/components/assets/asset-form-modal";
 import { PromptDetailDialog } from "@/components/prompts/prompt-detail-dialog";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
+import { blobToDataUrl, readCanvasImageBlob } from "@/lib/color-look/canvas-color-look";
 import { parseCubeLut, serializeCubeLut } from "@/lib/color-look/cube-lut";
+import { analyzePoseWithVlm } from "@/lib/pose/canvas-pose-actions";
+import {
+    POSE_CAMERA_ANGLE_OPTIONS,
+    POSE_CATEGORY_OPTIONS,
+    POSE_FOCUS_TARGET_LABELS,
+    POSE_FOCUS_TARGET_OPTIONS,
+    POSE_FRAMING_OPTIONS,
+    formatPoseDimensionSummary,
+    type PoseCameraAngle,
+    type PoseCategory,
+    type PoseFocusTarget,
+    type PoseFraming,
+    type PoseItem,
+} from "@/lib/pose/pose-reference";
 import { cn } from "@/lib/utils";
 import { fetchAssetLibrary, type AssetLibraryItem } from "@/services/api/assets";
 import {
+    assetHubPoseThumbUrl,
     createAssetHubColorLook,
     ensureAssetHubStatus,
     extractAssetHubColorLook,
     fetchAssetHubAssets,
     fetchAssetHubColorLooks,
     fetchAssetHubFolders,
+    fetchAssetHubPoses,
     fetchAssetHubTags,
     getCachedAssetHubStatus,
     subscribeAssetHubStatus,
+    upsertAssetHubPose,
     type AssetHubFolderNode,
     type AssetHubItem,
     type ColorLookItem,
 } from "@/services/api/asset-hub";
 import { fetchPrompts, type Prompt } from "@/services/api/prompts";
 import { fetchTeamAssets, TEAM_ASSET_BUCKET_OPTIONS, type TeamAsset } from "@/services/api/team-assets";
-import { writeAssetHubColorLookDragPayload, writeAssetHubSidebarDragPayload } from "../utils/asset-hub-drag";
+import { writeAssetHubColorLookDragPayload, writeAssetHubPoseDragPayload, writeAssetHubSidebarDragPayload } from "../utils/asset-hub-drag";
 import { EDITORIAL_WORKFLOW_PRESETS, type EditorialWorkflowPresetId } from "../utils/canvas-visual-campaign";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
@@ -65,6 +83,7 @@ type Props = {
     onInsertAsset: (payload: InsertAssetPayload) => void;
     onInsertHubAsset?: (item: AssetHubItem) => void;
     onInsertColorLook?: (item: ColorLookItem, source: "hub" | "local", cubeText?: string) => void;
+    onInsertPose?: (item: PoseItem) => void;
     onInsertEditorialPreset?: (presetId: EditorialWorkflowPresetId) => void;
 };
 
@@ -79,6 +98,7 @@ const NODE_TYPE_ICON = {
     [CanvasNodeType.Group]: Group,
     [CanvasNodeType.ColorLook]: Palette,
     [CanvasNodeType.ColorGrading]: SlidersHorizontal,
+    [CanvasNodeType.PoseCard]: PersonStanding,
 };
 
 const NODE_TYPE_LABEL = {
@@ -92,6 +112,7 @@ const NODE_TYPE_LABEL = {
     [CanvasNodeType.Group]: "组",
     [CanvasNodeType.ColorLook]: "色调卡",
     [CanvasNodeType.ColorGrading]: "LUT 调色",
+    [CanvasNodeType.PoseCard]: "动作卡",
 };
 
 const NODE_FILTER_OPTIONS = [
@@ -105,6 +126,7 @@ const NODE_FILTER_OPTIONS = [
     { label: "导演台", value: CanvasNodeType.Director },
     { label: "色调卡", value: CanvasNodeType.ColorLook },
     { label: "LUT 调色", value: CanvasNodeType.ColorGrading },
+    { label: "动作卡", value: CanvasNodeType.PoseCard },
     { label: "组", value: CanvasNodeType.Group },
 ];
 
@@ -122,7 +144,7 @@ const STATUS_COLOR: Record<string, string> = {
     error: "#ef4444",
 };
 
-export function CanvasSidePanel({ nodes, selectedNodeIds, open, width, onWidthChange, onFocusNode, onAssetDragStart, onAssetDragEnd, onInsertAsset, onInsertHubAsset, onInsertColorLook, onInsertEditorialPreset }: Props) {
+export function CanvasSidePanel({ nodes, selectedNodeIds, open, width, onWidthChange, onFocusNode, onAssetDragStart, onAssetDragEnd, onInsertAsset, onInsertHubAsset, onInsertColorLook, onInsertPose, onInsertEditorialPreset }: Props) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [tab, setTab] = useState<PanelTab>("canvas");
     const [mounted, setMounted] = useState(open);
@@ -185,7 +207,7 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, open, width, onWidthCh
                     {tab === "canvas" ? (
                         <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} theme={theme} onInsertEditorialPreset={onInsertEditorialPreset} />
                     ) : tab === "assets" ? (
-                        <CanvasAssetsTab theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} onInsertAsset={onInsertAsset} onInsertHubAsset={onInsertHubAsset} onInsertColorLook={onInsertColorLook} />
+                        <CanvasAssetsTab theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} onInsertAsset={onInsertAsset} onInsertHubAsset={onInsertHubAsset} onInsertColorLook={onInsertColorLook} onInsertPose={onInsertPose} />
                     ) : (
                         <CanvasPromptsTab theme={theme} onInsert={onInsertAsset} />
                     )}
@@ -339,6 +361,7 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({
     onInsertAsset,
     onInsertHubAsset,
     onInsertColorLook,
+    onInsertPose,
 }: {
     theme: CanvasTheme;
     onAssetDragStart: (payload: InsertAssetPayload) => void;
@@ -346,6 +369,7 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({
     onInsertAsset: (payload: InsertAssetPayload) => void;
     onInsertHubAsset?: (item: AssetHubItem) => void;
     onInsertColorLook?: (item: ColorLookItem, source: "hub" | "local", cubeText?: string) => void;
+    onInsertPose?: (item: PoseItem) => void;
 }) {
     const token = useUserStore((state) => state.token);
     const hubStatus = useSyncExternalStore(subscribeAssetHubStatus, getCachedAssetHubStatus, getCachedAssetHubStatus);
@@ -378,7 +402,7 @@ const CanvasAssetsTab = memo(function CanvasAssetsTab({
                 <AssetSourceTab label="公共库" active={source === "library"} theme={theme} onClick={() => setSource("library")} />
             </div>
             {source === "hub" && hubStatus.enabled ? (
-                <AssetHubSideTab theme={theme} publicUrl={hubStatus.publicUrl} online={hubStatus.online} onInsertHubAsset={onInsertHubAsset} onInsertColorLook={onInsertColorLook} />
+                <AssetHubSideTab theme={theme} publicUrl={hubStatus.publicUrl} online={hubStatus.online} onInsertHubAsset={onInsertHubAsset} onInsertColorLook={onInsertColorLook} onInsertPose={onInsertPose} />
             ) : source === "team" ? (
                 <TeamAssetsSideTab theme={theme} onAssetDragStart={onAssetDragStart} onAssetDragEnd={onAssetDragEnd} onInsertAsset={onInsertAsset} />
             ) : source === "mine" ? (
@@ -411,20 +435,27 @@ function AssetHubSideTab({
     online,
     onInsertHubAsset,
     onInsertColorLook,
+    onInsertPose,
 }: {
     theme: CanvasTheme;
     publicUrl: string;
     online: boolean;
     onInsertHubAsset?: (item: AssetHubItem) => void;
     onInsertColorLook?: (item: ColorLookItem, source: "hub" | "local", cubeText?: string) => void;
+    onInsertPose?: (item: PoseItem) => void;
 }) {
     const { message } = App.useApp();
     const token = useUserStore((state) => state.token);
     const localLooks = useColorLookStore((state) => state.localLooks);
-    const [hubTab, setHubTab] = useState<"images" | "color-looks">("images");
+    const [hubTab, setHubTab] = useState<"images" | "color-looks" | "poses">("images");
     const [viewMode, setViewMode] = useState<"all" | "canvas_auto">("all");
     const [keyword, setKeyword] = useState("");
     const [lookKeyword, setLookKeyword] = useState("");
+    const [poseKeyword, setPoseKeyword] = useState("");
+    const [poseFraming, setPoseFraming] = useState<PoseFraming | "">("");
+    const [poseCategory, setPoseCategory] = useState<PoseCategory | "">("");
+    const [poseCameraAngle, setPoseCameraAngle] = useState<PoseCameraAngle | "">("");
+    const [poseFocusTarget, setPoseFocusTarget] = useState<PoseFocusTarget | "">("");
     const [folderId, setFolderId] = useState<string>("");
     const [selectedTag, setSelectedTag] = useState<string>("");
     const [items, setItems] = useState<AssetHubItem[]>([]);
@@ -432,6 +463,7 @@ function AssetHubSideTab({
     const [hasMore, setHasMore] = useState(false);
     const [loadingMore, setLoadingMore] = useState(false);
     const [extractingAssetId, setExtractingAssetId] = useState<string | null>(null);
+    const [collectingPoseAssetId, setCollectingPoseAssetId] = useState<string | null>(null);
     const [importingCube, setImportingCube] = useState(false);
     const cubeFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -477,6 +509,27 @@ function AssetHubSideTab({
         enabled: Boolean(token) && online && hubTab === "color-looks",
         retry: false,
     });
+
+    const posesQuery = useQuery({
+        queryKey: ["canvas-side-hub-poses", token, poseKeyword, poseFraming, poseCategory, poseCameraAngle, poseFocusTarget],
+        queryFn: () =>
+            fetchAssetHubPoses(
+                {
+                    ...(poseKeyword.trim() ? { keyword: poseKeyword.trim() } : {}),
+                    ...(poseFraming ? { framing: poseFraming } : {}),
+                    ...(poseCategory ? { poseCategory } : {}),
+                    ...(poseCameraAngle ? { cameraAngle: poseCameraAngle } : {}),
+                    ...(poseFocusTarget ? { focusTarget: poseFocusTarget } : {}),
+                    limit: 60,
+                },
+                undefined,
+                token,
+            ),
+        enabled: Boolean(token) && online && hubTab === "poses",
+        retry: false,
+    });
+
+    const hubPoses = posesQuery.data ?? [];
 
     useEffect(() => {
         if (!assetsQuery.data) return;
@@ -530,6 +583,55 @@ function AssetHubSideTab({
             message.error(error instanceof Error ? error.message : "提取色调卡失败");
         } finally {
             setExtractingAssetId(null);
+        }
+    };
+
+    const handleCollectPoseFromHubAsset = async (item: AssetHubItem) => {
+        if (!token || collectingPoseAssetId) return;
+        setCollectingPoseAssetId(item.id);
+        try {
+            let analyzed: {
+                framing?: PoseFraming;
+                poseCategory?: PoseCategory;
+                cameraAngle?: PoseCameraAngle;
+                focusTarget?: PoseFocusTarget;
+                posePrompt?: string;
+                notes?: string;
+            } = {};
+            const imgUrl = item.thumbProxyUrl || item.fileProxyUrl;
+            if (imgUrl) {
+                try {
+                    const blob = await readCanvasImageBlob(undefined, imgUrl);
+                    const dataUrl = await blobToDataUrl(blob);
+                    analyzed = await analyzePoseWithVlm(dataUrl);
+                } catch {
+                    // 未配置视觉模型或分析失败时按基础信息收录，用户可在动作卡内补充拆解
+                }
+            }
+            const created = await upsertAssetHubPose(
+                {
+                    assetId: item.id,
+                    assetSha256: item.sha256,
+                    name: `${item.name || "动作参考"}`,
+                    framing: analyzed.framing || "full_body",
+                    poseCategory: analyzed.poseCategory || "standing",
+                    cameraAngle: analyzed.cameraAngle || "eye_level",
+                    focusTarget: analyzed.focusTarget || "full_look",
+                    posePrompt: analyzed.posePrompt || "",
+                    notes: analyzed.notes || "",
+                    tags: item.tags ?? [],
+                    width: item.width,
+                    height: item.height,
+                },
+                undefined,
+                token,
+            );
+            void posesQuery.refetch();
+            message.success(`已收录「${created.name}」到团队动作库`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "收录动作库失败");
+        } finally {
+            setCollectingPoseAssetId(null);
         }
     };
 
@@ -652,6 +754,7 @@ function AssetHubSideTab({
                 {([
                     ["images", "图片"],
                     ["color-looks", "色调卡"],
+                    ["poses", "动作库"],
                 ] as const).map(([key, label]) => {
                     const active = hubTab === key;
                     return (
@@ -671,7 +774,119 @@ function AssetHubSideTab({
                 })}
             </div>
 
-            {hubTab === "color-looks" ? (
+            {hubTab === "poses" ? (
+                <div className="flex min-h-0 flex-1 flex-col">
+                    <div className="flex items-center gap-1.5 px-3 pb-2">
+                        <Input
+                            size="small"
+                            allowClear
+                            prefix={<Search className="size-3.5 text-stone-400" />}
+                            placeholder="搜动作名称、骨骼词、备注"
+                            value={poseKeyword}
+                            onChange={(event) => setPoseKeyword(event.target.value)}
+                        />
+                        {(poseKeyword || poseFraming || poseCategory || poseCameraAngle || poseFocusTarget) ? (
+                            <button
+                                type="button"
+                                title="重置动作筛选"
+                                onClick={() => {
+                                    setPoseKeyword("");
+                                    setPoseFraming("");
+                                    setPoseCategory("");
+                                    setPoseCameraAngle("");
+                                    setPoseFocusTarget("");
+                                }}
+                                className="grid size-6 shrink-0 place-items-center rounded-md opacity-65 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+                            >
+                                <RotateCcw className="size-3.5" />
+                            </button>
+                        ) : null}
+                        <button
+                            type="button"
+                            title="刷新动作库"
+                            onClick={() => void posesQuery.refetch()}
+                            className="grid size-6 shrink-0 place-items-center rounded-md opacity-65 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+                        >
+                            <RefreshCw className="size-3.5" />
+                        </button>
+                    </div>
+                    <div className="mx-3 mb-2 space-y-1 rounded-lg border p-1.5 text-[10px]" style={{ borderColor: theme.node.stroke }}>
+                        <SidePoseFilterRow
+                            label="景别"
+                            options={POSE_FRAMING_OPTIONS}
+                            value={poseFraming}
+                            onChange={(v) => setPoseFraming(v as PoseFraming | "")}
+                            theme={theme}
+                        />
+                        <SidePoseFilterRow
+                            label="动作"
+                            options={POSE_CATEGORY_OPTIONS}
+                            value={poseCategory}
+                            onChange={(v) => setPoseCategory(v as PoseCategory | "")}
+                            theme={theme}
+                        />
+                        <SidePoseFilterRow
+                            label="机位"
+                            options={POSE_CAMERA_ANGLE_OPTIONS}
+                            value={poseCameraAngle}
+                            onChange={(v) => setPoseCameraAngle(v as PoseCameraAngle | "")}
+                            theme={theme}
+                        />
+                        <SidePoseFilterRow
+                            label="焦点"
+                            options={POSE_FOCUS_TARGET_OPTIONS}
+                            value={poseFocusTarget}
+                            onChange={(v) => setPoseFocusTarget(v as PoseFocusTarget | "")}
+                            theme={theme}
+                        />
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+                        {posesQuery.isLoading && !hubPoses.length ? (
+                            <div className="flex justify-center pt-16"><Spin size="small" /></div>
+                        ) : hubPoses.length ? (
+                            <div className="grid grid-cols-2 gap-2">
+                                {hubPoses.map((pose) => {
+                                    const thumb = assetHubPoseThumbUrl(pose);
+                                    return (
+                                        <div
+                                            key={pose.id}
+                                            draggable
+                                            onDragStart={(event) => writeAssetHubPoseDragPayload(event.dataTransfer, pose)}
+                                            onClick={() => onInsertPose?.(pose)}
+                                            title={`点击或拖入画布：${pose.name}\n${formatPoseDimensionSummary(pose)}`}
+                                            className="group cursor-pointer overflow-hidden rounded-xl border transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                                            style={{ borderColor: theme.node.stroke, background: theme.node.panel }}
+                                        >
+                                            <div className="relative aspect-[4/3] w-full overflow-hidden bg-black/5">
+                                                {thumb ? (
+                                                    <img src={thumb} alt={pose.name} loading="lazy" className="size-full object-contain" />
+                                                ) : (
+                                                    <span className="grid size-full place-items-center opacity-40">
+                                                        <PersonStanding className="size-6" />
+                                                    </span>
+                                                )}
+                                                <span className="pointer-events-none absolute bottom-1 right-1 rounded bg-sky-600/85 px-1 py-0.5 text-[9px] font-medium text-white">
+                                                    {POSE_FOCUS_TARGET_LABELS[pose.focusTarget]}
+                                                </span>
+                                            </div>
+                                            <div className="space-y-0.5 p-1.5">
+                                                <div className="truncate text-[11px] font-medium" style={{ color: theme.node.text }}>
+                                                    {pose.name}
+                                                </div>
+                                                <div className="truncate text-[9px]" style={{ color: theme.node.muted }}>
+                                                    {formatPoseDimensionSummary(pose)}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        ) : (
+                            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无动作卡，可在「图片」页点人形图标收录" className="pt-14" />
+                        )}
+                    </div>
+                </div>
+            ) : hubTab === "color-looks" ? (
                 <div className="flex min-h-0 flex-1 flex-col">
                     <div className="flex items-center gap-1.5 px-3 pb-2">
                         <Input
@@ -900,6 +1115,15 @@ function AssetHubSideTab({
                                     <div className="absolute right-1.5 top-1.5 flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
                                         <button
                                             type="button"
+                                            disabled={collectingPoseAssetId === item.id}
+                                            onClick={() => void handleCollectPoseFromHubAsset(item)}
+                                            title="一键拆解骨骼并收动作库"
+                                            className="grid size-6 place-items-center rounded-md bg-black/65 text-white transition hover:bg-black/85 disabled:opacity-50"
+                                        >
+                                            {collectingPoseAssetId === item.id ? <LoaderCircle className="size-3.5 animate-spin" /> : <PersonStanding className="size-3.5" />}
+                                        </button>
+                                        <button
+                                            type="button"
                                             disabled={extractingAssetId === item.id}
                                             onClick={() => void handleExtractLookFromHubAsset(item)}
                                             title="一键提取色调卡并放入画布"
@@ -939,6 +1163,45 @@ function AssetHubSideTab({
                 </>
             )}
         </>
+    );
+}
+
+function SidePoseFilterRow({
+    label,
+    options,
+    value,
+    onChange,
+    theme,
+}: {
+    label: string;
+    options: ReadonlyArray<{ value: string; label: string }>;
+    value: string;
+    onChange: (next: string) => void;
+    theme: CanvasTheme;
+}) {
+    return (
+        <div className="flex flex-wrap items-center gap-0.5">
+            <span className="w-6 shrink-0 font-medium" style={{ color: theme.node.muted }}>
+                {label}
+            </span>
+            {options.map((opt) => {
+                const active = value === opt.value;
+                return (
+                    <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => onChange(active ? "" : opt.value)}
+                        className="rounded-full px-1.5 py-0.5 text-[9px] transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{
+                            background: active ? theme.toolbar.activeBg : "transparent",
+                            color: active ? theme.toolbar.activeText : theme.node.muted,
+                        }}
+                    >
+                        {opt.label}
+                    </button>
+                );
+            })}
+        </div>
     );
 }
 
